@@ -3,7 +3,9 @@
 An adapter hands the session a snapshot instead of letting it read the target.
 A snapshot is immutable and is replaced by reference, so a slow client can
 still be sending one while the next is being made. Each frame carries the
-stamp that was true when its bytes were copied.
+stamp that was true when its bytes were copied: the iteration that last
+produced them, or None when that is not known. Whether bytes may be shown at
+all is decided before take() is called (see NumpyFrameAdapter.evidence).
 """
 
 from dataclasses import dataclass, field
@@ -19,25 +21,29 @@ MAX_SAMPLES = 1 << 16
 
 @dataclass(frozen=True)
 class Frame:
-    """One channel of one port, or the reason there is no data for it."""
+    """One channel of one port with its nullable stamp, or the reason there is no data for it."""
 
     data: np.ndarray | None = None
     dtype: str | None = None
     shape: tuple = ()
     channel: int = 0
     total: int = 0
-    stamp: dict | None = None
-    unrun: bool = False
+    stamp: int | None = None
     missing: str | None = None
 
     def meta(self):
         """Return the frame's facts as plain data, without its samples."""
         if self.missing is not None:
             return {"missing": self.missing}
-        out = {"dtype": self.dtype, "shape": list(self.shape), "channel": self.channel, "total": self.total}
-        if self.unrun:
-            return {**out, "unrun": True}
-        return {**out, "count": int(self.data.size), "truncated": self.data.size < self.total, "stamp": self.stamp}
+        return {
+            "dtype": self.dtype,
+            "shape": list(self.shape),
+            "channel": self.channel,
+            "total": self.total,
+            "count": int(self.data.size),
+            "truncated": self.data.size < self.total,
+            "stamp": self.stamp,
+        }
 
 
 def take(array, channel, stamp, limit=MAX_SAMPLES):
@@ -50,9 +56,6 @@ def take(array, channel, stamp, limit=MAX_SAMPLES):
     else:
         row = array.reshape(-1)
     facts = {"dtype": row.dtype.newbyteorder("<").str, "shape": tuple(array.shape), "channel": channel}
-    if stamp is None:
-        # Output storage is unspecified before its producer first runs; send nothing rather than garbage.
-        return Frame(**facts, total=int(row.size), unrun=True)
     # A plain copy, so the frame never aliases the target's buffer. The wire format is
     # little-endian; converting is left to the rare big-endian array, because asking
     # NumPy for a conversion it does not need is many times slower than a copy.

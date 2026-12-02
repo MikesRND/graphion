@@ -569,9 +569,13 @@ function renderTrace(total: number) {
     .filter((r) => r.depth < 4)
     .map((r) => {
       const left = (r.t0_us / total) * 100;
-      const open = r.us === undefined;
-      const width = Math.max(0.3, (((r.us ?? total - r.t0_us) || 0) / total) * 100);
-      const title = open ? `${r.path} · ${r.entry} · still running` : `${r.path} · ${r.entry} · ${micros(r.us!)} (self ${micros(r.self_us ?? 0)})`;
+      const open = r.us === undefined && !r.raised;
+      const width = Math.max(0.3, (((r.us ?? (r.raised ? 0 : total - r.t0_us)) || 0) / total) * 100);
+      const title = r.raised
+        ? `${r.path} · ${r.entry} · raised, caught by its caller`
+        : open
+          ? `${r.path} · ${r.entry} · still running`
+          : `${r.path} · ${r.entry} · ${micros(r.us!)} (self ${micros(r.self_us ?? 0)})`;
       return `<div class="${r.path === selected ? 'sel' : ''}${open ? ' open' : ''}" data-path="${esc(r.path)}" title="${esc(title)}" style="left:${left.toFixed(2)}%;width:${width.toFixed(2)}%;top:${r.depth * 15}px">${esc(shortName(r.path))}</div>`;
     })
     .join('');

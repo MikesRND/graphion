@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/main.ts src/popout.ts src/scope-demo.ts src/dsp.ts --bundle --format=esm --sourcemap --loader:.gif=dataurl --outdir=dist",
-    "watch": "esbuild src/main.ts src/popout.ts src/scope-demo.ts src/dsp.ts --bundle --format=esm --sourcemap --loader:.gif=dataurl --outdir=dist --watch",
+    "build": "esbuild src/main.ts src/popout.ts src/scope-demo.ts src/dsp.ts src/frames.ts --bundle --format=esm --sourcemap --loader:.gif=dataurl --outdir=dist",
+    "watch": "esbuild src/main.ts src/popout.ts src/scope-demo.ts src/dsp.ts src/frames.ts --bundle --format=esm --sourcemap --loader:.gif=dataurl --outdir=dist --watch",
     "types": "tsc --noEmit"
   },
   "dependencies": {

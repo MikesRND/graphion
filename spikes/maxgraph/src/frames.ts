@@ -1,7 +1,7 @@
 // What a host says about one probed frame, shared by the diagram page and a popped-out scope.
 
 import { type Signal, stats } from './dsp';
-import type { FrameMeta, ModelResponse, Observation, Position, Probe } from './types';
+import type { FrameMeta, Freshness, ModelResponse, Observation, Position, Probe } from './types';
 
 /** NumPy dtype code to a readable name: '<c16' is complex128. */
 export function dtypeName(code: string): string {
@@ -11,10 +11,23 @@ export function dtypeName(code: string): string {
   return `${names[match[1]] ?? match[1]}${Number(match[2]) * 8}`;
 }
 
-/** Data is stale when its producer has not run in the tick being looked at. */
+/**
+ * The tick being looked at: the one attempted when the host names it (in progress at a call-step
+ * pause, or the one that faulted), else the last completed one.
+ */
+export function shownTick(position: Position): number {
+  return position.attempt ?? position.tick;
+}
+
+/** Fresh when the producer ran in the tick being looked at, stale when earlier, unknown without a stamp. */
+export function freshness(meta: FrameMeta | undefined, position: Position): Freshness | null {
+  if (!meta || meta.missing || meta.stamp === undefined) return null;
+  if (meta.stamp === null) return 'unknown';
+  return meta.stamp < shownTick(position) ? 'stale' : 'fresh';
+}
+
 export function isStale(meta: FrameMeta | undefined, position: Position): boolean {
-  if (!meta?.stamp || meta.stamp.basis === 'recorded') return false;
-  return meta.stamp.tick < (position.state === 'paused' ? position.tick + 1 : position.tick);
+  return freshness(meta, position) === 'stale';
 }
 
 /** The decoded samples of a probe with the port's rate, which only the document knows. */
@@ -25,17 +38,16 @@ export function signalFor(observation: Observation, probe: Probe, model: ModelRe
 
 /** Why a probe has nothing to draw. */
 export function frameNote(meta: FrameMeta): string {
-  if (meta.missing) return `no data: ${meta.missing}`;
-  return meta.unrun ? 'not run yet' : '';
+  return meta.missing ? `no data: ${meta.missing}` : '';
 }
 
 /** One line of facts about a frame: type, level, and which tick it is from. */
 export function frameText(meta: FrameMeta, signal: Signal | null, position: Position): string {
-  if (!signal || meta.missing || meta.unrun) return frameNote(meta);
+  if (!signal || meta.missing) return frameNote(meta);
   const s = stats(signal);
   let text = `${dtypeName(meta.dtype!)} [${meta.shape!.join(' × ')}] · peak ${s.peak?.toPrecision(3) ?? '–'} · rms ${s.rms?.toPrecision(3) ?? '–'}`;
   if (s.nonfinite) text += ` · ${s.nonfinite} non-finite`;
   if (meta.truncated) text += ` · first ${meta.count} of ${meta.total} samples`;
-  if (meta.stamp) text += ` · tick ${meta.stamp.tick} ${meta.stamp.basis}${isStale(meta, position) ? ' · stale' : ''}`;
+  text += meta.stamp == null ? ' · tick unknown' : ` · tick ${meta.stamp} · ${freshness(meta, position)}`;
   return text;
 }

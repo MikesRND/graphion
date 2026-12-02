@@ -3,7 +3,7 @@
 #
 #   bash spikes/inspection/verify.sh
 #
-# Layer checks in Python; the page's own transforms against NumPy; the scope
+# Layer checks in Python; the page's own transforms against NumPy; frame freshness; the scope
 # component alone; then the page in headless Chrome against each live model, a
 # recording with no model, and a model that cannot run.
 set -uo pipefail
@@ -41,6 +41,9 @@ uv run --locked python -m spikes.inspection.check | grep -E "FAIL|passed" || sta
 echo "== the page's transforms against NumPy (Node, no browser)"
 uv run --locked python -m spikes.inspection.dsp_fixture > "$work/dsp.json" || status=1
 node "$UI/dsp.check.mjs" "$work/dsp.json" | grep -E "FAIL|passed" || status=1
+
+echo "== freshness shared by the diagram and pop-out (Node, no browser)"
+node "$UI/frames.check.mjs" | grep -E "FAIL|passed" || status=1
 
 echo "== scope component alone, synthetic signals"
 node "$UI/scope.check.mjs" | grep -E "FAIL|INFO|passed" || status=1

@@ -32,13 +32,14 @@ Recordings are made with the page's **Record** button and land in
 | --- | --- |
 | `document.py` | Composes the model document: `describe()` plus facts from named providers, with each kind of fact's origin stated. Resolves every port to its direct producer. |
 | `snapshots.py` | A snapshot: one moment of a target, copied once, immutable, shared by every client. |
-| `adapter.py` | The live adapter for the Python/NumPy frame profile. The only code that touches block objects. Runs the model on its own thread, publishes snapshots, and observes calls with `sys.monitoring`. |
+| `adapter.py` | The live adapter for the Python/NumPy frame profile. The only code that touches block objects. Runs the model on its own thread, publishes snapshots, and decides which ports may be shown. |
+| `observer.py` | Observes run entry points with `sys.monitoring` and keeps each producer's production evidence: whether it has produced since reset, and the tick of its last observed production. |
 | `recording.py` | Writes the session's stream to disk, and a replay adapter that serves it back through the same snapshot contract. |
 | `session.py` | One protocol over any adapter, for any number of clients. Never touches a block. |
 | `wire.py` | The binary form of an observation: a JSON header, then every frame's raw bytes. |
 | `views.py` | Summaries of live values, and NumPy reference reductions the page's own are checked against. |
 | `server.py` | HTTP transport: URLs mapped to session calls, connections kept alive. |
-| `check.py`, `bench.py`, `bench_client.py`, `dsp_fixture.py`, `verify.sh` | Checks, speed measurements, and the full run of both. |
+| `check.py`, `fixtures.py`, `bench.py`, `bench_client.py`, `dsp_fixture.py`, `verify.sh` | Checks and the small models they use, speed measurements, and the full run of both. |
 
 The adapter contract is small: `capabilities`, `document()`, `position()`,
 `snapshot(ports, blocks, since)`, `safe()`, `read()`, `advance()`, `reset()`,
@@ -62,8 +63,8 @@ seen by every other.
 - **A stopped model is read on request.** At idle, at a call-step pause or
   after a fault no tick boundary is coming, so the asking thread copies under
   `safe()`. Staleness marking at a pause works as before.
-- **Stamps are captured with the data.** Each frame carries the tick that was
-  true when its bytes were copied, and the snapshot is swapped in by
+- **Stamps are captured with the data.** Each frame carries the stamp that
+  was true when its bytes were copied, and the snapshot is swapped in by
   reference, so a slow client can still be sending one while the next is made.
 - **`since` makes an unchanged model cheap.** A request naming the current
   serial gets an empty 204. While the model runs, such a request is held until
@@ -75,6 +76,34 @@ seen by every other.
   copy in the snapshot and on the wire.
 - **The page reduces.** Decimation, the windowed FFT and statistics run in the
   browser. `views.reference` keeps the NumPy version for the checks.
+
+## Presence and freshness
+
+A frame carries samples or a reason in `missing`. Samples come with a stamp:
+the tick that last produced them, or `null` when that is not known.
+
+| Situation | Frame |
+| --- | --- |
+| External input with a value bound, also where it is forwarded | The host's samples, even at tick zero; stamp `null`. |
+| External input with nothing bound | `missing: "unbound"`. |
+| Output whose producer has not run since attachment or reset, every tick of that observed | `missing: "unrun"`. |
+| Output whose producer was seen completing `run()` or `run_output()` | Samples, stamped with that tick, even before the root returns. A forwarded alias has the same evidence. While a later producing call is open, for example at a pause inside it, the stamp is `null`, since the buffer may be half rewritten. |
+| `run_update()`, or a child skipped while observed | The previous presence and stamp are kept. |
+| After a tick nobody observed | Outputs seen before keep showing, stamp `null`. Others are `missing: "production unverified"`. |
+| A call raises part-way | Calls still open lose their stamp; their bytes are shown only if they were shown before. A producer that raised before ever completing is `missing: "production unverified"`: from outside, a rejection before the hook looks the same as a raise after a partial write. A caller that catches the error gets credit for its own return, and a retry it makes keeps its own depth and stamp; the raising call is marked `raised` in the trace. |
+
+The first root iteration after attachment and after every reset is observed
+even with tracing off and nobody watching, so a probe added later can show an
+output produced once. After it, calls are observed only while tracing is on.
+The trace setting the user sees is not changed by that first observation.
+
+The page derives freshness from the stamp and the tick being shown: **fresh**
+when equal, **stale** when earlier, **unknown** without a stamp. A position's
+`tick` counts completed ticks; its `attempt` names the tick being shown when
+that differs: the one in progress at a call-step pause, or the one that
+faulted. Recordings store the same
+decision per frame (format `graphion.inspection.recording/1`; older ones are
+refused), so replay and seek show what the live view showed.
 
 `since` is a snapshot serial, not a tick: at a call-step pause the data changes
 while the tick does not.
@@ -89,7 +118,8 @@ runs everything. All passed on the last run.
 
 | Check | Result |
 | --- | --- |
-| Layer checks in Python: two example models, the unbound model, awkward values | 63 of 63 |
+| Layer checks in Python: two example models, the unbound and bound models, presence and freshness fixtures, observer ownership, a host profiler, awkward values | 113 of 113 |
+| Freshness as the diagram and pop-out derive it, in Node | 7 of 7 |
 | The page's transforms against NumPy, in Node | 56 of 56 |
 | The scope component alone, in headless Chrome | 29 of 29 |
 | The page against live BER | 29 of 29 |
@@ -97,8 +127,8 @@ runs everything. All passed on the last run.
 | The page against a DDC recording, no model | 12 of 12 |
 | The page against a model with an unbound input | 5 of 5 |
 
-- **Call tracing is switchable.** Off removes the instrumentation; on gives
-  call spans and per-block "produced at tick" stamps.
+- **Call tracing is switchable.** Off removes the instrumentation after the
+  first tick; on gives call spans and a stamp for every production.
 - **Call-level pause and step.** The model thread blocks inside the tracing
   callback before a block's call. Stepping visits every call in traced order.
   While paused, data from blocks that have not yet run this tick is marked
@@ -116,9 +146,9 @@ runs everything. All passed on the last run.
 - **Replay needs no model.** The page works from a recording: plots, call
   strip, inspector, new probes, a scrubber and popped-out scopes.
 - **A model with an unbound external input** attaches, describes itself,
-  reports "no value is bound" for that port and for the ports it is forwarded
-  to, and reports the failed run as a fault that reset clears. This is the
-  first check that injects a fault.
+  reports `unbound` for that port and for the ports it is forwarded to, and
+  reports the failed run as a fault that reset clears. This is the first check
+  that injects a fault.
 - **NaN, infinity, complex and enum values** in State or Controls summarize to
   strict JSON.
 
@@ -146,6 +176,26 @@ ticks/s for BER (10 blocks) and 1622 for DDC (23 blocks).
 | One client asks for one tick at a time | 29% (28–30) | 56.7% (51–57) | 37% (37–38) | 57.1% (55–64) |
 | Recording every output | 53% (47–65) | 61.3% (45–63) | 52% (38–55) | 53.9% (51–57) |
 
+"Before" and "after" both predate the step 1 observer rewrite (production
+evidence, first-iteration observation, open-call tracking). The same harness,
+seven rounds, after that rewrite and after merging the DDC stimulus fix from
+`main` (bare speed now 1380 ticks/s for BER and 1765 for DDC):
+
+| Condition | BER | DDC |
+| --- | --- | --- |
+| Attached, nobody watching | 98.9% (96–102) | 98.8% (95–101) |
+| 4 probes at 30 Hz, one client | 98.4% (97–100) | 98.8% (96–100) |
+| 4 probes at 30 Hz, three clients | 98.3% (95–99) | 96.6% (96–99) |
+| Call tracing on, nobody watching | 95.7% (89–97) | 87.9% (86–91) |
+| Call tracing on, 4 probes at 30 Hz, one client | 93.6% (92–97) | 86.0% (84–88) |
+| One client asks for one tick at a time | 56.9% (56–57) | 59.4% (58–60) |
+| Recording every output | 54.9% (52–57) | 46.6% (46–48) |
+
+Untraced cost is unchanged. Traced DDC is about two points slower than the
+90.1% above, from the per-call bookkeeping that tracks open calls and
+reconciles calls that raised. Recording DDC is lower too; part of that is the
+faster bare model, and this run does not separate the two.
+
 Each client received 29.2 updates a second in every polled row, before and
 after. An update is 549 kB for BER and 45 kB for DDC now; it was 19 kB and
 14 kB of reduced JSON before.
@@ -160,10 +210,10 @@ What the table shows:
   97.5% and 96.6%. BER does not: 98.0% with one client and 96.5% with three.
   That 100% was measured in-process with no transport, once; with real HTTP
   clients the old layer gave 97% and 84%.
-- **The old "96% with nobody watching" on DDC was not the adapter.** The DDC
-  testbench itself slows down as it runs, by about 30% over its first 24,000
-  ticks with nothing attached, because its stimulus takes cosines of an
-  ever-growing time. The old bench compared two different stretches of that
+- **The old "96% with nobody watching" on DDC was not the adapter.** Before
+  `fe16789`, the DDC testbench itself slowed down as it ran, by about 30% over
+  its first 24,000 ticks with nothing attached, because its stimulus took
+  cosines of an ever-growing time. The old bench compared two different stretches of that
   curve. Measured on one instance reset to the same state, the adapter loop
   costs about 1% or less.
 - **Where a client's cost goes.** Copying four frames takes 20 to 170 µs per
@@ -177,12 +227,14 @@ What the table shows:
 - **BER sends 549 kB per update** to each client, because two of its four
   probed signals are 16,384 complex samples. Whole frames are what make zoom
   and markers local.
-- **Call tracing itself did not change.** The BER "tracing on, nobody
-  watching" figures differ by less than the spread of the earlier run.
+- **Call tracing did not change between "before" and "after".** The BER
+  "tracing on, nobody watching" figures differ by less than the spread of the
+  earlier run. The later observer rewrite did change it; see the second table.
 - **Stepping from a client roughly doubled in speed**, since a step no longer
   reduces anything on the server.
-- **Recording is unchanged in design**: it still copies every output every
-  tick and summarizes every block's State, and its rounds vary the most.
+- **Recording is unchanged in design**: it still copies every signal every
+  tick and summarizes every block's State, and its rounds vary the most. Since
+  step 1 it also stores each frame's stamp or missing reason.
 
 ## What did not work, or was not done
 
@@ -195,8 +247,10 @@ What the table shows:
   pool that reuses a buffer once nothing refers to it was not built.
 - **One write per frame**, to avoid joining the frames into one buffer, made
   things slower, not faster; see the hand-over cost above.
-- **`cProfile` cannot run in a process with a live adapter**: the adapter holds
-  `sys.monitoring`'s profiler slot.
+- **`cProfile` could not run in a process with a live adapter** while the
+  adapter held `sys.monitoring`'s profiler id. The observer now reserves a free
+  id instead, so `cProfile` runs alongside a live adapter and starts after one
+  closes; `check.py` covers both.
 - **Timing a check with the wall clock** gave rates up to 2.7 times too high,
   now and then: a model "faster than bare", a scope drawing 72 times a second.
   On the machine used (WSL2) the wall clock is stepped back about a second
@@ -220,8 +274,8 @@ to work around something the core does not offer.
   error.
 - **Whether an output holds data, and from which tick.** Output storage is
   unspecified before the first run and after reset, and no block records when
-  it last ran. The layer infers it by observing calls, or assumes it from the
-  tick count and says so.
+  it last ran. The layer observes calls for it, and says "unknown" or
+  "production unverified" for any interval it did not observe.
 - **A plain-data summary of live values.** `describe()` covers declared and
   configured values. For live Control and State values the layer wrote its
   own summary, including NaN, complex and enum.
@@ -237,8 +291,10 @@ to work around something the core does not offer.
 - **Display hints and source locations** still come from the layer's own
   registry and from Python's source lookup.
 
-One finding is about an example, not the core: `examples/ddc/ddc_tb.py`
-computes its stimulus from absolute time, which is why it slows down.
+One finding was about an example, not the core: before `fe16789`,
+`examples/ddc/ddc_tb.py` computed its stimulus from absolute time, which is why
+it slowed down. That commit bounds the oscillator phase, and the spike branch
+includes it.
 
 ## Known limits
 
@@ -246,9 +302,14 @@ computes its stimulus from absolute time, which is why it slows down.
   There is no selection, decimation or size cap.
 - **Call stepping follows the traced order**; there are no breakpoints on a
   chosen block or condition.
+- **One observer at a time.** `sys.monitoring` callbacks and masks belong to
+  the interpreter, so the newest observer owns them. An older one stops
+  observing; closing it leaves its successor untouched. Graphion reserves a
+  free tool id (3 or 4 first), never one a profiler or debugger already holds,
+  and fails to attach if none is free. The last observer to close releases it.
 - **One model per process**, built by name. A host script that owns its own
   loop, and models that are rebuilt (the BER sweep), are not handled.
-- **Staleness with tracing off is assumed**, not observed, and says so.
+- **Freshness with tracing off is unknown** after the first tick, and says so.
 - **Restarting the server needs a page reload**: snapshot serials start again
   and the page would wait for one above the last it saw.
 - **A recording started or stopped in one window** shows in another only at

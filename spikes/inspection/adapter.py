@@ -2,8 +2,9 @@
 
 An adapter is the only code that touches block objects. It runs the model on
 its own thread, lets readers in only at safe points (between calls), and
-observes run entry points from outside with sys.monitoring, so the framework's
-run path is unchanged and costs nothing extra while tracing is off.
+observes run entry points from outside with sys.monitoring (see observer.py),
+so the framework's run path is unchanged. Only the first iteration after
+attachment or reset is observed while tracing is off; later ones cost nothing.
 
 Adapter contract used by the session (the replay adapter implements the same):
 
@@ -19,7 +20,6 @@ nothing. While the model is stopped, the asking thread makes one under safe().
 
 import inspect
 import os
-import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -29,6 +29,7 @@ from urllib.parse import quote
 import numpy as np
 
 from spikes.inspection import document, views
+from spikes.inspection.observer import UNBOUND, Observer
 from spikes.inspection.snapshots import Frame, Snapshot, take
 
 REPO = Path(__file__).resolve().parents[2]
@@ -168,14 +169,12 @@ class NumpyFrameAdapter:
     )
 
     def __init__(self, root, name="model"):
-        from graphion.profile.numpy_frame.block import Block
-
         self.root = root
         self.name = name
         self.blocks = dict(walk(root))
-        self._paths = {id(block): path for path, block in self.blocks.items()}
         description = root.describe()
         self._document = document.compose(description, gather_facts(root, description), self.capabilities, name)
+        self._producers = document.producers(description)
 
         # One condition guards every field below. The model thread holds "busy"
         # while hooks run; readers wait for it to clear and take priority over the next tick.
@@ -197,13 +196,8 @@ class NumpyFrameAdapter:
 
         self._trace = False
         self._step_calls = False
-        self._spans = []
         self._spans_last = []
-        self._stack = []
-        self._origin = 0
-        self._paused_ns = 0
-        self._produced = {}
-        self._trace_since = 0
+        self._observer = Observer(root, {id(block): path for path, block in self.blocks.items()})
 
         # Snapshots. Leases are touched by request threads and read by whoever
         # captures, so they have their own small lock; the condition is not needed for them.
@@ -218,19 +212,6 @@ class NumpyFrameAdapter:
         self._serial = 0
         self._edits = 0
         self.copies = 0
-
-        monitoring = sys.monitoring
-        self._tool = monitoring.PROFILER_ID
-        # A second adapter in one process takes over the tool id the first one registered.
-        if monitoring.get_tool(self._tool) is None:
-            monitoring.use_tool_id(self._tool, "graphion-inspection-spike")
-        self._entries = {
-            Block.run.__code__: "run",
-            Block.run_output.__code__: "run_output",
-            Block.run_update.__code__: "run_update",
-        }
-        monitoring.register_callback(self._tool, monitoring.events.PY_START, self._call_start)
-        monitoring.register_callback(self._tool, monitoring.events.PY_RETURN, self._call_return)
 
         self._thread = threading.Thread(target=self._loop, name="graphion-model", daemon=True)
         self._thread.start()
@@ -280,12 +261,15 @@ class NumpyFrameAdapter:
         return self._waiters == 0 or self._model_turn
 
     def _run_tick(self):
-        self._spans = []
-        self._stack = []
-        self._paused_ns = 0
-        self.root.run()
+        observer = self._observer
+        observer.begin(self._ticks + 1)
+        try:
+            self.root.run()
+        except BaseException:
+            observer.fault()
+            raise
         if self._trace:
-            self._spans_last = self._spans
+            self._spans_last = observer.spans
         if self.on_tick is not None:
             # Still "busy": this is a safe point on the model thread, before readers are let in.
             self.on_tick(self._ticks + 1)
@@ -301,47 +285,11 @@ class NumpyFrameAdapter:
         self._armed = False
         self._publish_due = now + self._publish_period
         tick = self._ticks + 1
-        position = {**self.position(), "tick": tick, "state": "running", "at": None}
-        self._capture(position, (tick, self._stops, self._edits, "running"), tick)
-
-    def _clock(self):
-        """Model time in nanoseconds, excluding time spent paused at a call."""
-        return time.perf_counter_ns() - self._paused_ns
-
-    def _call_start(self, code, offset):
-        block = sys._getframe(1).f_locals.get("self")
-        path = self._paths.get(id(block), "?")
-        entry = self._entries[code]
-        # The root's own call is the tick itself; pausing there would stop before anything ran.
-        if self._step_calls and self._stack:
-            self._pause(path, entry)
-        now = self._clock()
-        if not self._spans:
-            self._origin = now
-        span = {
-            "path": path,
-            "entry": entry,
-            "depth": len(self._stack),
-            "order": len(self._spans),
-            "t0_us": round((now - self._origin) / 1000, 1),
-        }
-        self._spans.append(span)
-        self._stack.append((span, now, [0]))
-
-    def _call_return(self, code, offset, retval):
-        if not self._stack:
-            return
-        span, started, children = self._stack.pop()
-        elapsed = self._clock() - started
-        span["us"] = round(elapsed / 1000, 1)
-        span["self_us"] = round((elapsed - children[0]) / 1000, 1)
-        if self._stack:
-            self._stack[-1][2][0] += elapsed
-        self._produced[span["path"]] = self._ticks + 1
+        position = {**self.position(), "tick": tick, "attempt": None, "state": "running", "at": None}
+        self._capture(position, (tick, self._stops, self._edits, "running"))
 
     def _pause(self, path, entry):
-        """Block the model thread before a call until a client resumes it."""
-        started = time.perf_counter_ns()
+        """Block the model thread before a call until a client resumes it; the observer calls this."""
         with self._cv:
             self._busy = False
             self._state = "paused"
@@ -354,7 +302,6 @@ class NumpyFrameAdapter:
             self._busy = True
             self._state = "running"
             self._at = None
-        self._paused_ns += time.perf_counter_ns() - started
 
     # ---------------------------------------------------------------- reading
 
@@ -376,9 +323,15 @@ class NumpyFrameAdapter:
         return self._document
 
     def position(self):
-        """Return where execution stands."""
+        """Return where execution stands.
+
+        ``tick`` counts completed ticks, for progress. ``attempt`` is the tick
+        a client compares stamps with when it is not the completed one: the
+        tick in progress at a call-step pause, or the one that faulted.
+        """
         return {
             "tick": self._ticks,
+            "attempt": self._ticks + 1 if self._state in ("paused", "faulted") else None,
             "state": self._state,
             "at": self._at,
             "error": self._error,
@@ -407,34 +360,38 @@ class NumpyFrameAdapter:
         """Return summarized Control and State values of one block; call inside safe()."""
         return {kind: views.summarize_all(members) for kind, members in self._values(path).items()}
 
-    def stamp(self, path, completed=None):
-        """Say which tick last produced a block's outputs, and how that is known.
+    def evidence(self, address):
+        """Decide whether a port's samples may be shown: (array, stamp, None) or (None, None, reason).
 
-        With tracing on the answer is observed per block. With tracing off it is
-        assumed from the count of completed ticks, which holds only if every
-        block ran each tick. The model thread passes the count itself, because
-        at a tick boundary the tick just finished is not yet counted.
+        Probes and the recorder both ask here before copying any bytes, so a
+        live view, a recording and its replay agree on presence and stamp.
+        The address resolves to the terminal its signal comes from: an
+        external input, whose samples are the host's and carry no stamp, or a
+        producer's output, which is shown only once a production was seen.
+        Call at a safe point.
         """
-        if path in self._produced:
-            return {"tick": self._produced[path], "basis": "observed"}
-        # Before a block has been seen running, fall back to the last tick nobody was watching.
-        assumed = self._trace_since if self._trace else (self._ticks if completed is None else completed)
-        return {"tick": assumed, "basis": "assumed"} if assumed > 0 else None
-
-    def _frame(self, address, channel, completed):
         from graphion import UnavailablePortError
 
-        path, name = document.split_address(address)
+        path, name = document.split_address(self._producers.get(address, address))
         block = self.blocks.get(path)
         if block is None:
-            return Frame(missing="no such block")
-        try:
-            array = getattr(block, name)
-        except UnavailablePortError:
-            return Frame(missing="no value is bound to this input")
-        except AttributeError:
-            return Frame(missing="no such port")
-        frame = take(array, channel, self.stamp(path, completed))
+            return None, None, "no such block"
+        field = type(block).schema.get(name)
+        if field is None or field.kind not in ("In", "Out"):
+            return None, None, "no such port"
+        if field.kind == "In":
+            try:
+                return getattr(block, name), None, None
+            except UnavailablePortError:
+                return None, None, UNBOUND
+        shown, stamp, missing = self._observer.evidence(path)
+        return (getattr(block, name), stamp, None) if shown else (None, None, missing)
+
+    def _frame(self, address, channel):
+        array, stamp, missing = self.evidence(address)
+        if missing is not None:
+            return Frame(missing=missing)
+        frame = take(array, channel, stamp)
         if frame.data is not None:
             self.copies += 1
         return frame
@@ -442,7 +399,7 @@ class NumpyFrameAdapter:
     def _mark(self):
         return (self._ticks, self._stops, self._edits, self._state)
 
-    def _capture(self, position, mark, completed=None):
+    def _capture(self, position, mark):
         """Copy everything under lease into a new snapshot and swap it in by reference.
 
         Runs where the model cannot be mid-call: on the model thread at a tick
@@ -454,7 +411,7 @@ class NumpyFrameAdapter:
                 for key in [key for key, expiry in table.items() if expiry < now]:
                     del table[key]
             ports, blocks = tuple(self._watch_ports), tuple(self._watch_blocks)
-        frames = {key: self._frame(*key, completed) for key in ports}
+        frames = {key: self._frame(*key) for key in ports}
         values = {path: self._values(path) for path in blocks}
         spans, partial = self.spans()
         self._serial += 1
@@ -506,7 +463,7 @@ class NumpyFrameAdapter:
     def spans(self):
         """Return call spans: the tick in progress when paused, else the last complete tick."""
         if self._state == "paused":
-            return [dict(span) for span in self._spans], True
+            return [dict(span) for span in self._observer.spans], True
         return self._spans_last, False
 
     # ------------------------------------------------------------- execution
@@ -522,7 +479,7 @@ class NumpyFrameAdapter:
             if mode == "call" and not self._trace:
                 raise Unsupported("call stepping needs call tracing switched on")
             self._free = False
-            self._step_calls = mode == "call"
+            self._step(mode == "call")
             before = self._stops
             if self._state == "paused":
                 self._resume = True
@@ -536,7 +493,7 @@ class NumpyFrameAdapter:
         with self._cv:
             self._free = bool(on) and self._state != "faulted"
             self._period = 1.0 / ticks_per_second if ticks_per_second else 0.0
-            self._step_calls = False
+            self._step(False)
             if self._state == "paused":
                 self._resume = True
             elif self._free:
@@ -553,7 +510,7 @@ class NumpyFrameAdapter:
         """Reset the model. A tick paused part-way is finished first; hooks must not be abandoned mid-call."""
         with self._cv:
             self._free = False
-            self._step_calls = False
+            self._step(False)
             self._pending = 0
             if self._state == "paused":
                 before = self._stops
@@ -562,28 +519,32 @@ class NumpyFrameAdapter:
                 self._wait_for_stop(before)
             self._cv.wait_for(lambda: not self._busy)
             self.root.reset()
+            self._observer.reset()
             self._edits += 1
             self._ticks = 0
-            self._trace_since = 0
-            self._produced.clear()
             self._spans_last = []
             self._state, self._error, self._at = "idle", None, None
             self._cv.notify_all()
 
+    def _step(self, on):
+        """Pause before each call, or not; the observer calls back into _pause while this is on."""
+        self._step_calls = on
+        self._observer.pause = self._pause if on else None
+
     def set_trace(self, on):
-        """Switch call tracing on or off. Off removes the instrumentation entirely."""
-        monitoring = sys.monitoring
-        events = monitoring.events.PY_START | monitoring.events.PY_RETURN if on else monitoring.events.NO_EVENTS
+        """Switch call tracing on or off.
+
+        Off removes the instrumentation, except during a first iteration still
+        owed observation. The setting is the user's; first-iteration
+        observation does not change what it reports.
+        """
         with self.safe():
-            for code in self._entries:
-                monitoring.set_local_events(self._tool, code, events)
+            self._observer.set_trace(on)
             self._trace = bool(on)
             self._edits += 1
-            self._trace_since = self._ticks
             if not on:
-                # Without tracing nothing keeps these current, so drop them rather than show stale facts.
-                self._step_calls = False
-                self._produced.clear()
+                # Without tracing nothing keeps the call strip current, so drop it rather than show a stale one.
+                self._step(False)
                 self._spans_last = []
 
     def write_control(self, path, name, value):
@@ -603,7 +564,8 @@ class NumpyFrameAdapter:
     def close(self):
         """Stop the model thread and remove the instrumentation."""
         self.run(False)
-        self.set_trace(False)
+        with self.safe():
+            self._observer.close()
         with self._cv:
             self._closed = True
             self._cv.notify_all()

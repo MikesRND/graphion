@@ -6,9 +6,14 @@ A recording is a directory:
     ticks.jsonl     one line per completed tick: spans, live values, frame index
     frames.bin      raw array bytes, appended in order
 
-Frames are full copies of every direct producer's output, so any view can be
-recomputed on replay. The replay adapter answers the same calls as a live one;
-the session and the user interface cannot tell them apart except by capability.
+Each tick records every signal once, at the terminal it comes from: a direct
+producer's output or an external input. A frame entry is either a full copy
+with its nullable stamp, ``{"at": [offset, dtype, shape], "stamp": tick}``, or
+the reason it could not be shown, ``{"missing": reason}``; the live adapter's
+presence decision chooses which, so replay shows what the live view showed.
+Any view can be recomputed on replay. The replay adapter answers the same
+calls as a live one; the session and the user interface cannot tell them apart
+except by capability.
 """
 
 import json
@@ -21,7 +26,8 @@ from spikes.inspection import document
 from spikes.inspection.adapter import Unsupported
 from spikes.inspection.snapshots import Frame, Snapshot, take
 
-FORMAT = "graphion.inspection.recording/0"
+# Version 1 added per-frame presence and nullable stamps; version 0 recordings assumed every output was fresh.
+FORMAT = "graphion.inspection.recording/1"
 
 
 class Recorder:
@@ -37,15 +43,8 @@ class Recorder:
         self._lines = (self.directory / "ticks.jsonl").open("w")
         self._offset = 0
         doc = adapter.document()
-        # Record each signal once, at the output that computes it.
-        outputs = {
-            document.address(block["path"], declaration["name"])
-            for block in doc["description"]["blocks"]
-            for declaration in block["declarations"]
-            if declaration["kind"] == "Out"
-        }
-        producers = document.producers(doc["description"])
-        self._addresses = sorted({producer for producer in producers.values() if producer in outputs})
+        # Record each signal once, at the terminal it resolves to; aliases read it on replay.
+        self._addresses = sorted(set(document.producers(doc["description"]).values()))
         values = {}
         for block in doc["description"]["blocks"]:
             for name, value in block["parameters"].items():
@@ -55,8 +54,10 @@ class Recorder:
         (self.directory / "manifest.json").write_text(json.dumps(manifest, default=str))
 
     def _write(self, array):
+        # The shape comes from the source: ascontiguousarray makes a zero-dimensional array one-dimensional.
+        shape = list(np.shape(array))
         data = np.ascontiguousarray(array)
-        entry = [self._offset, data.dtype.str, list(data.shape)]
+        entry = [self._offset, data.dtype.str, shape]
         self._frames.write(data.tobytes())
         self._offset += data.nbytes
         return entry
@@ -65,10 +66,14 @@ class Recorder:
         """Log a Control write so a replay shows what was changed and when."""
         self._inputs.append({"path": path, "name": name, "value": value})
 
+    def _entry(self, address):
+        array, stamp, missing = self.adapter.evidence(address)
+        return {"missing": missing} if missing is not None else {"at": self._write(array), "stamp": stamp}
+
     def capture(self, tick):
-        """Copy this tick's outputs, spans and live values into the recording."""
+        """Copy this tick's signals, spans and live values into the recording."""
         adapter = self.adapter
-        frames = {address: self._write(adapter.read(*document.split_address(address))) for address in self._addresses}
+        frames = {address: self._entry(address) for address in self._addresses}
         record = {
             "tick": tick,
             "spans": adapter.spans()[0],
@@ -98,7 +103,10 @@ class ReplayAdapter:
             raise ValueError(f"unsupported recording format {manifest.get('format')!r}")
         self._values = manifest["values"]
         self._ticks = [json.loads(line) for line in (self.directory / "ticks.jsonl").read_text().splitlines() if line]
-        self._frames = np.memmap(self.directory / "frames.bin", dtype=np.uint8, mode="r")
+        payload = self.directory / "frames.bin"
+        # A recording whose every frame was missing has no bytes, and np.memmap refuses an empty file.
+        empty = payload.stat().st_size == 0
+        self._frames = np.empty(0, dtype=np.uint8) if empty else np.memmap(payload, dtype=np.uint8, mode="r")
         self._document = {**manifest["document"], "capabilities": sorted(self.capabilities)}
         self._producers = document.producers(self._document["description"])
         self.name = self._document["model"]
@@ -132,6 +140,7 @@ class ReplayAdapter:
             "state": "ended" if self._cursor == len(self._ticks) else "idle",
             "at": None,
             "error": None,
+            "attempt": None,
             "trace": bool(record and record["spans"]),
             "total": len(self._ticks),
             "index": self._cursor,
@@ -145,7 +154,10 @@ class ReplayAdapter:
         record = self._record()
         if record is None:
             raise KeyError("before the first recorded tick")
-        return self._array(record["frames"][self._producers.get(address, address)])
+        entry = record["frames"][self._producers.get(address, address)]
+        if "missing" in entry:
+            raise KeyError(entry["missing"])
+        return self._array(entry["at"])
 
     def _frame(self, address, channel, record):
         if record is None:
@@ -153,8 +165,9 @@ class ReplayAdapter:
         entry = record["frames"].get(self._producers.get(address, address))
         if entry is None:
             return Frame(missing="not recorded")
-        # Every recorded frame belongs to a completed tick.
-        return take(self._array(entry), channel, {"tick": record["tick"], "basis": "recorded"})
+        if "missing" in entry:
+            return Frame(missing=entry["missing"])
+        return take(self._array(entry["at"]), channel, entry["stamp"])
 
     def snapshot(self, ports=(), blocks=(), since=None):
         """Return the snapshot at the cursor, or None when ``since`` already names it.

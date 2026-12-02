@@ -92,7 +92,7 @@ if (mode === 'unbound') {
   report('a model with an unbound input loads and draws', paths.length > 1 && !(await text('#error')));
   await page.evaluate(() => document.querySelector('[data-act=probe][data-port=x][data-view=time]').click());
   await settle();
-  report('probing the unbound input says no value is bound', /no value is bound/.test(await text('#scopes .stats')), await text('#scopes .stats'));
+  report('probing the unbound input says it is unbound', /no data: unbound/.test(await text('#scopes .stats')), await text('#scopes .stats'));
   await page.click('#step');
   await settle();
   s = await state();
@@ -115,7 +115,7 @@ if (mode === 'replay') {
   await settle();
   s = await state();
   const titles = await plotTitles();
-  report('stepping a recording draws its plots from recorded data', s.position.index === 2 && titles.length > 0 && titles.every((t) => t.includes('recorded')), titles[0]);
+  report('stepping a recording draws its plots from recorded data', s.position.index === 2 && titles.length > 0 && titles.every((t) => /· tick \d+ · fresh/.test(t)), titles[0]);
   report('a recording carries the observed calls', (await page.$$('#trace div')).length > 3);
   const last = s.position.total;
   await page.$eval('#seek', (e, v) => {
@@ -131,7 +131,7 @@ if (mode === 'replay') {
   report('playing a recording stops at its end', s.position.state === 'ended' && s.position.index === last);
   await page.evaluate(() => document.querySelector('[data-act=probe][data-view=spectrum]').click());
   await settle();
-  report('a new probe works on recorded data', /recorded/.test(await text('#scopes .stats')), await text('#scopes .stats'));
+  report('a new probe works on recorded data, with its recorded freshness', /peak .* · tick \d+ · fresh/.test(await text('#scopes .stats')), await text('#scopes .stats'));
   // A popped-out scope is the same client on the same path, so it works on a recording too.
   let sc = await scope();
   const opened = browser.waitForTarget((t) => t.url().includes('scope.html'));
@@ -139,7 +139,7 @@ if (mode === 'replay') {
   const pop = await popout(opened);
   let ps = await pop.evaluate(() => window.popout.state());
   const stats = await pop.$eval('#stats', (e) => e.textContent);
-  report('a popped-out scope shows the recorded tick the main page is on', ps.position.tick === s.position.tick && ps.meta.stamp.tick === sc.meta.stamp.tick && /recorded/.test(stats), stats);
+  report('a popped-out scope shows the recorded tick the main page is on', ps.position.tick === s.position.tick && ps.meta.stamp === sc.meta.stamp && /· tick \d+ · fresh/.test(stats), stats);
   await page.$eval('#seek', (e) => {
     e.value = '2';
     e.dispatchEvent(new Event('input', { bubbles: true }));
@@ -147,7 +147,7 @@ if (mode === 'replay') {
   const followed = await until(async () => (await pop.evaluate(() => window.popout.state().position.index)) === 2);
   ps = await pop.evaluate(() => window.popout.state());
   s = await state();
-  report('seeking in the main page moves the popped-out scope', followed && ps.meta.stamp.tick === s.position.tick, `tick ${ps.meta.stamp.tick}`);
+  report('seeking in the main page moves the popped-out scope', followed && ps.meta.stamp === s.position.tick, `tick ${ps.meta.stamp}`);
   await pop.screenshot({ path: `${outDir}/${model}-replay-popout.png` });
   // Popping out moved the scope; its card offers to bring it back, which also closes the window.
   const wasAway = await page.evaluate(() => !!window.spike.scopes.at(-1).away);
@@ -157,7 +157,7 @@ if (mode === 'replay') {
   await settle();
   sc = await scope();
   s = await state();
-  report('"bring back" closes the window and the scope draws in the page again', wasAway && back && sc.meta.stamp.tick === s.position.tick, `tick ${sc.meta.stamp.tick}`);
+  report('"bring back" closes the window and the scope draws in the page again', wasAway && back && sc.meta.stamp === s.position.tick, `tick ${sc.meta.stamp}`);
   await shot(`${model}-replay`);
 } else {
   // Start from a known state; an earlier run may have left tracing on.
@@ -198,7 +198,7 @@ if (mode === 'replay') {
   // A probe from the inspector adds a live scope.
   await page.evaluate(() => document.querySelector('[data-act=probe][data-view=spectrum]').click());
   await settle();
-  report('probing a port adds a scope with live statistics', /peak .* tick \d+ observed/.test(await text('#scopes .stats')), await text('#scopes .stats'));
+  report('probing a port adds a scope with live statistics', /peak .* tick \d+ · fresh/.test(await text('#scopes .stats')), await text('#scopes .stats'));
 
   // The scope is interactive, and everything it does is local: watch the network while using it.
   // The side panel scrolls; bring the scope under the mouse before using it.
@@ -238,7 +238,7 @@ if (mode === 'replay') {
   report('zoom, marker and peak search send nothing to the server', !!idlePoll && foreign.length === 0, `${sent.length} requests in that time, all the unchanged idle poll`);
   // The readouts are compared with NumPy's spectrum of the same frame.
   let ref = await reference(sc.probe, 'spectrum');
-  const sameFrame = ref.tick === sc.meta.stamp.tick && ref.count === sc.state.points;
+  const sameFrame = ref.tick === sc.meta.stamp && ref.count === sc.state.points;
   report(
     'a marker reads the value NumPy computes for that bin',
     sameFrame && !!placed && near(placed.y, ref.db[placed.index], 1e-6) && near(placed.x, ref.freq[placed.index], 1e-9),
@@ -268,7 +268,7 @@ if (mode === 'replay') {
   s = await state();
   let ps = await scope(pop, 'popout');
   let position = await pop.evaluate(() => window.popout.state().position);
-  report('a popped-out scope shows the same tick and frame as the main page', position.tick === s.position.tick && ps.meta.stamp.tick === sc.meta.stamp.tick && ps.state.points === sc.state.points, `tick ${position.tick}, ${ps.state.points} points`);
+  report('a popped-out scope shows the same tick and frame as the main page', position.tick === s.position.tick && ps.meta.stamp === sc.meta.stamp && ps.state.points === sc.state.points, `tick ${position.tick}, ${ps.state.points} points`);
   // Popping out moves the scope: the page keeps a placeholder and no longer asks for the signal.
   const asked = [];
   const noteAsk = (request) => {
@@ -314,7 +314,7 @@ if (mode === 'replay') {
   await settle();
   const home = await scope();
   s = await state();
-  report('closing the pop-out brings the scope back with its zoom', returned && home.meta.stamp.tick === s.position.tick && home.state.x[0] === zoomed[0] && home.state.x[1] === zoomed[1] && home.box.height > 100, `tick ${home.meta.stamp.tick}, x ${home.state.x.map((v) => v.toPrecision(4)).join(' … ')}`);
+  report('closing the pop-out brings the scope back with its zoom', returned && home.meta.stamp === s.position.tick && home.state.x[0] === zoomed[0] && home.state.x[1] === zoomed[1] && home.box.height > 100, `tick ${home.meta.stamp}, x ${home.state.x.map((v) => v.toPrecision(4)).join(' … ')}`);
 
   // The picture inside a block is a thumbnail; clicking it opens the interactive scope.
   const thumb = await page.evaluate(() => {

@@ -65,7 +65,10 @@ export interface Facts {
 }
 
 export interface Position {
+  /** Completed ticks, for progress. */
   tick: number;
+  /** The tick stamps are compared with when it is not the completed one: in progress at a pause, or faulted. */
+  attempt?: number | null;
   state: 'idle' | 'running' | 'paused' | 'faulted' | 'ended';
   at: { path: string; entry: string } | null;
   error: string | null;
@@ -92,20 +95,28 @@ export interface TraceRecord {
   depth: number;
   order: number;
   t0_us: number;
-  // Absent while the call is still open, which happens when a tick is paused part-way.
+  // Absent while the call is still open, which happens when a tick is paused part-way,
+  // or when it raised and its caller caught the error; `raised` says which.
   us?: number;
   self_us?: number;
+  raised?: boolean;
 }
 
-export interface Stamp {
-  tick: number;
-  basis: 'observed' | 'assumed' | 'recorded';
-}
+/**
+ * The tick that last produced a frame's samples, or null when that is not known: an external input,
+ * or an output whose producer ran while nobody was observing.
+ */
+export type Stamp = number | null;
 
-/** What the server says about one probed channel. `key` names its samples; without it there are none. */
+/** How a frame's stamp relates to the tick being shown. */
+export type Freshness = 'fresh' | 'stale' | 'unknown';
+
+/**
+ * What the server says about one probed channel. `key` names its samples; without it there are none.
+ * `missing` is the reason there are none, such as 'unrun', 'unbound' or 'production unverified'.
+ */
 export interface FrameMeta {
   missing?: string;
-  unrun?: boolean;
   dtype?: string;
   shape?: number[];
   channel?: number;
@@ -113,7 +124,7 @@ export interface FrameMeta {
   total?: number;
   count?: number;
   truncated?: boolean;
-  stamp?: Stamp | null;
+  stamp?: Stamp;
   key?: string;
 }
 
