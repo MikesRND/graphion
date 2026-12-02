@@ -3,9 +3,10 @@
 #
 #   bash spikes/inspection/verify.sh
 #
-# Layer checks in Python; the page's own transforms against NumPy; frame freshness; the scope
-# component alone; then the page in headless Chrome against each live model, a
-# recording with no model, and a model that cannot run.
+# Layer checks in Python; the page's own transforms against NumPy; frame freshness and
+# probe rebinding; the client's attachment cursor; the scope component alone; then the
+# page in headless Chrome against each live model, a recording with no model, a model
+# that cannot run, and the BER sweep as a host-driven model.
 set -uo pipefail
 
 PORT=${PORT:-8791}
@@ -42,8 +43,11 @@ echo "== the page's transforms against NumPy (Node, no browser)"
 uv run --locked python -m spikes.inspection.dsp_fixture > "$work/dsp.json" || status=1
 node "$UI/dsp.check.mjs" "$work/dsp.json" | grep -E "FAIL|passed" || status=1
 
-echo "== freshness shared by the diagram and pop-out (Node, no browser)"
+echo "== freshness and probe rebinding shared by the diagram and pop-out (Node, no browser)"
 node "$UI/frames.check.mjs" | grep -E "FAIL|passed" || status=1
+
+echo "== the client's attachment cursor (Node, no browser)"
+node "$UI/client.check.mjs" | grep -E "FAIL|passed" || status=1
 
 echo "== scope component alone, synthetic signals"
 node "$UI/scope.check.mjs" | grep -E "FAIL|INFO|passed" || status=1
@@ -74,4 +78,8 @@ if serve --model unbound; then
 else
   status=1
 fi
+
+# This check starts the server itself: one case restarts it under the open page.
+echo "== the BER sweep, host-driven and read-only"
+node "$UI/sweep.check.mjs" "$PORT" "$SHOTS" | grep -E "FAIL|passed" || status=1
 exit $status

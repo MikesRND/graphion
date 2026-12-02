@@ -46,6 +46,19 @@ class Unsupported(Exception):
     """The adapter does not offer the requested operation."""
 
 
+class Pending(Exception):
+    """Nothing is attached yet, but something will be: ask again."""
+
+
+class Stale(Exception):
+    """A request named an attachment that is no longer the attached one; nothing was done."""
+
+    def __init__(self, asked, current):
+        super().__init__(f"the request was about attachment {asked!r}, but {current!r} is attached; nothing was done")
+        self.asked = asked
+        self.current = current
+
+
 def build_model(name):
     """Build and set up one of the example testbenches."""
     from fractions import Fraction
@@ -163,6 +176,44 @@ def gather_facts(blocks, description):
     return out
 
 
+def presence(blocks, doc, observer, address):
+    """Decide whether a port's samples may be shown: (array, stamp, None) or (None, None, reason).
+
+    Every live adapter decides here, at a point where the model is between
+    calls. ``blocks`` maps path to block, ``doc`` supplies the endpoint map,
+    and ``observer`` holds the production evidence.
+    """
+    from graphion import UnavailablePortError
+
+    path, name = document.split_address(document.terminal(doc, address))
+    block = blocks.get(path)
+    if block is None:
+        return None, None, "no such block"
+    field = type(block).schema.get(name)
+    if field is None or field.kind not in ("In", "Out"):
+        return None, None, "no such port"
+    if field.kind == "In":
+        try:
+            return getattr(block, name), None, None
+        except UnavailablePortError:
+            return None, None, UNBOUND
+    shown, stamp, missing = observer.evidence(path)
+    return (getattr(block, name), stamp, None) if shown else (None, None, missing)
+
+
+def copy_values(block):
+    """Copy a block's Control and State values, so they can be summarized on another thread."""
+    out = {"controls": {}, "state": {}}
+    if block is None:
+        return out
+    kinds = {"Control": "controls", "State": "state"}
+    for name, record in type(block).schema.items():
+        if record.kind in kinds:
+            value = getattr(block, name)
+            out[kinds[record.kind]][name] = value.copy() if isinstance(value, np.ndarray) else value
+    return out
+
+
 class NumpyFrameAdapter:
     """Drive and observe one set-up Python/NumPy frame model."""
 
@@ -189,7 +240,7 @@ class NumpyFrameAdapter:
         # Resolved once per attachment: topology is fixed once a model is built.
         endpoints = endpoint_map(root, self.blocks)
         self._document = document.compose(
-            description, endpoints, gather_facts(self.blocks, description), self.capabilities, name
+            description, endpoints, gather_facts(self.blocks, description), self.capabilities, name, document.mint()
         )
 
         # One condition guards every field below. The model thread holds "busy"
@@ -338,6 +389,15 @@ class NumpyFrameAdapter:
         """Return the composed model document."""
         return self._document
 
+    @property
+    def serial(self):
+        """The serial of the newest snapshot."""
+        return self._serial
+
+    def publication(self):
+        """Return the document and the current position; this adapter has one attachment for its life."""
+        return self._document, self.position()
+
     def position(self):
         """Return where execution stands.
 
@@ -355,22 +415,15 @@ class NumpyFrameAdapter:
             "total": None,
         }
 
-    def read(self, path, name):
+    def read(self, path, name, attachment=None):
         """Return the live array or value of a named member; call inside safe()."""
+        if attachment is not None and attachment != self._document["attachment"]:
+            raise Stale(attachment, self._document["attachment"])
         return getattr(self.blocks[path], name)
 
     def _values(self, path):
         """Copy one block's Control and State values; summarizing is left to the reader's thread."""
-        out = {"controls": {}, "state": {}}
-        block = self.blocks.get(path)
-        if block is None:
-            return out
-        kinds = {"Control": "controls", "State": "state"}
-        for name, record in type(block).schema.items():
-            if record.kind in kinds:
-                value = getattr(block, name)
-                out[kinds[record.kind]][name] = value.copy() if isinstance(value, np.ndarray) else value
-        return out
+        return copy_values(self.blocks.get(path))
 
     def live(self, path):
         """Return summarized Control and State values of one block; call inside safe()."""
@@ -386,22 +439,7 @@ class NumpyFrameAdapter:
         producer's output, which is shown only once a production was seen.
         Call at a safe point.
         """
-        from graphion import UnavailablePortError
-
-        path, name = document.split_address(document.terminal(self._document, address))
-        block = self.blocks.get(path)
-        if block is None:
-            return None, None, "no such block"
-        field = type(block).schema.get(name)
-        if field is None or field.kind not in ("In", "Out"):
-            return None, None, "no such port"
-        if field.kind == "In":
-            try:
-                return getattr(block, name), None, None
-            except UnavailablePortError:
-                return None, None, UNBOUND
-        shown, stamp, missing = self._observer.evidence(path)
-        return (getattr(block, name), stamp, None) if shown else (None, None, missing)
+        return presence(self.blocks, self._document, self._observer, address)
 
     def _frame(self, address, channel):
         array, stamp, missing = self.evidence(address)
@@ -431,13 +469,18 @@ class NumpyFrameAdapter:
         values = {path: self._values(path) for path in blocks}
         spans, partial = self.spans()
         self._serial += 1
-        self._latest = Snapshot(self._serial, mark, now, position, spans, partial, frames, values)
+        self._latest = Snapshot(
+            self._serial, mark, now, position, spans, partial, frames, values, attachment=self._document["attachment"]
+        )
         with self._news:
             self._news.notify_all()
         return self._latest
 
-    def snapshot(self, ports=(), blocks=(), since=None):
+    def snapshot(self, ports=(), blocks=(), since=None, attachment=None):
         """Return the current snapshot, or None when ``since`` already names it.
+
+        ``attachment`` is the document ``ports`` were resolved against; this
+        adapter has only one, so it is not consulted.
 
         ``ports`` are ``(address, channel)`` pairs and ``blocks`` are paths; each
         request renews their lease, and the watched set is the union of every

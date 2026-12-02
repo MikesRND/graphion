@@ -101,11 +101,20 @@ def summarize_all(members):
     return {name: summarize(value) for name, value in members.items()}
 
 
+# A configuration value travels whole, as JSON numbers; past this it would be slow to send and to draw.
+MAX_VALUE = 65536
+
+
 def value_payload(value):
-    """Return a configuration array in full, with a magnitude response when it looks like taps."""
+    """Return a configuration array in full, with a magnitude response when it looks like taps.
+
+    Raise ``ValueError`` saying why when it cannot be plotted, so a client shows the reason.
+    """
     value = np.asarray(value)
-    if value.dtype.kind not in "biufc" or value.size > 65536:
-        return {"error": "not a displayable numeric array"}
+    if value.dtype.kind not in "biufc":
+        raise ValueError(f"cannot plot a {value.dtype} value; only numeric arrays are plotted")
+    if value.size > MAX_VALUE:
+        raise ValueError(f"cannot plot {value.size:,} elements; a plotted value has at most {MAX_VALUE:,}")
     flat = value.reshape(-1)
     out = describe_frame(value)
     if np.iscomplexobj(flat):

@@ -94,12 +94,17 @@ def bare(adapter, seconds):
     return count / (time.perf_counter() - started)
 
 
+def mine(session, **fields):
+    """Return a request that changes the model, naming the attachment the bench is measuring."""
+    return {**fields, "attachment": session.adapter.document()["attachment"]}
+
+
 def attached(session, seconds, clients=None):
     """Ticks per second while the adapter free-runs the model, with the given clients polling."""
     adapter = session.adapter
     prepare(adapter)
     running = Clients(*clients) if clients else None
-    session.run({"on": True})
+    session.run(mine(session, on=True))
     time.sleep(WARM_SECONDS)
     first = adapter.position()["tick"]
     started = time.perf_counter()
@@ -107,7 +112,7 @@ def attached(session, seconds, clients=None):
     last = adapter.position()["tick"]
     elapsed = time.perf_counter() - started
     totals = running.stop() if running else []
-    session.run({"on": False})
+    session.run(mine(session, on=False))
     return (last - first) / elapsed, totals
 
 
@@ -133,28 +138,29 @@ def measure(name, seconds, rounds):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     address = server.server_address
     probes = stream_probes(session)
-    watch = {"probes": probes, "inspect": probes[0]["path"]}
+    # Named once: the bench's clients step this attachment, and their polls carry their own cursor.
+    watch = mine(session, probes=probes, inspect=probes[0]["path"])
 
     def polling(count):
         return (address, count, 30, "/api/observe", watch)
 
     def traced(run):
         def wrapped():
-            session.trace({"on": True})
+            session.trace(mine(session, on=True))
             try:
                 return run()
             finally:
-                session.trace({"on": False})
+                session.trace(mine(session, on=False))
 
         return wrapped
 
     def recording():
         with tempfile.TemporaryDirectory() as directory:
-            session.record({"on": True, "path": directory})
+            session.record(mine(session, on=True, path=directory))
             try:
                 return attached(session, seconds)
             finally:
-                session.record({"on": False})
+                session.record(mine(session, on=False))
 
     conditions = {
         "Attached, nobody watching": lambda: attached(session, seconds),

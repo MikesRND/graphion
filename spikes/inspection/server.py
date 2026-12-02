@@ -2,6 +2,7 @@
 
     python -m spikes.inspection.server --model ddc
     python -m spikes.inspection.server --replay spikes/inspection/recordings/<name>
+    python -m spikes.inspection.server --sweep --stop 4 --bit-cap 200000
 
 The transport only maps URLs to session calls. Standard library and NumPy only.
 
@@ -13,11 +14,14 @@ the model's own process.
 
 import argparse
 import json
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from spikes.inspection import wire
+from spikes.inspection.adapter import Pending, Stale
 from spikes.inspection.session import Session
 
 HERE = Path(__file__).resolve().parent
@@ -67,6 +71,12 @@ class Handler(BaseHTTPRequestHandler):
     def _guarded(self, call, send=None):
         try:
             result = call()
+        except Stale as error:
+            # The client is showing another attachment: it fetches the current document; nothing was done.
+            return self._json({"error": str(error), "stale": True, "attachment": error.current}, 409)
+        except Pending as error:
+            # Nothing attached yet; the client asks again.
+            return self._json({"error": str(error), "pending": True}, 503)
         except Exception as error:  # A spike reports every failure to the page rather than dropping the request.
             return self._json({"error": f"{type(error).__name__}: {error}"}, 400)
         return (send or self._json)(result)
@@ -77,8 +87,10 @@ class Handler(BaseHTTPRequestHandler):
         query = {key: values[0] for key, values in parse_qs(url.query).items()}
         if url.path == "/api/document":
             return self._guarded(self.session.document)
+        if url.path == "/api/history":
+            return self._guarded(self.session.events)
         if url.path == "/api/value":
-            return self._guarded(lambda: self.session.value(query["path"], query["name"]))
+            return self._guarded(lambda: self.session.value(query["path"], query["name"], query.get("attachment")))
         if url.path == "/api/reference":
             probe = {"path": query["path"], "port": query["port"], "channel": int(query.get("channel", 0))}
             return self._guarded(lambda: self.session.reference(probe, query.get("view", "time")))
@@ -116,16 +128,82 @@ class Handler(BaseHTTPRequestHandler):
         return self._guarded(lambda: action(request), self._observation)
 
 
+def sweep_host(args):
+    """Return a host adapter and the thread that runs the BER sweep into it.
+
+    The sweep keeps its own thread, loop and callback timing; the server only
+    reads what the callback published. When the sweep ends, the final
+    snapshot keeps being served.
+    """
+    import numpy as np
+
+    from examples.ber.ber_tb import sweep
+    from spikes.inspection.host import HostAdapter, ber_progress
+
+    adapter = HostAdapter("ber sweep")
+    points = np.arange(args.start, args.stop + args.step * 1e-9, args.step)
+
+    def run():
+        try:
+            # Lets a page be opened first, to watch it wait for the host's first root. Inside the
+            # try, so even a failure here is reported to clients rather than ending the thread silently.
+            time.sleep(args.delay)
+            results = sweep(
+                points,
+                error_target=args.error_target,
+                bit_cap=args.bit_cap,
+                frame_size=args.frame_size,
+                seed=args.seed,
+                progress=ber_progress(adapter),
+            )
+        except Exception as error:  # The sweep's failure is reported to clients; the server keeps serving.
+            adapter.fail(error)
+            print(f"sweep failed: {type(error).__name__}: {error}", flush=True)
+            return
+        adapter.finish()
+        for row in results:
+            print(
+                f"{row.modulation} {row.ebn0_db:4.1f} dB  BER {row.ber:.3e}  ({row.errors} in {row.bits})", flush=True
+            )
+        print("sweep ended; serving its final snapshot", flush=True)
+
+    return adapter, threading.Thread(target=run, name="ber-sweep", daemon=True)
+
+
+def _seconds(text):
+    """Parse a duration that cannot be negative."""
+    value = float(text)
+    if not value >= 0:
+        raise argparse.ArgumentTypeError(f"{text} is not a duration; give zero or more seconds")
+    return value
+
+
 def main():
     """Parse arguments and serve until interrupted."""
     parser = argparse.ArgumentParser(description="Serve a Graphion model, or a recording of one, to the spike UI.")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--model", choices=("ber", "ddc", "unbound"), default="ddc")
     source.add_argument("--replay", metavar="DIR", help="serve a recording; no model is built")
+    source.add_argument(
+        "--sweep", action="store_true", help="run the BER sweep and watch it read-only; the sweep owns its loop"
+    )
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--trace", action="store_true", help="start with call tracing on")
+    sweep = parser.add_argument_group("sweep", "passed to examples.ber.ber_tb.sweep with --sweep")
+    sweep.add_argument("--start", type=float, default=0.0, help="first Eb/N0 in dB")
+    sweep.add_argument("--stop", type=float, default=8.0, help="last Eb/N0 in dB")
+    sweep.add_argument("--step", type=float, default=1.0, help="Eb/N0 step in dB")
+    sweep.add_argument("--error-target", type=float, default=1000)
+    sweep.add_argument("--bit-cap", type=int, default=10_000_000)
+    sweep.add_argument("--frame-size", type=int, default=4096)
+    sweep.add_argument("--seed", type=int, default=0)
+    sweep.add_argument("--delay", type=_seconds, default=0.0, help="seconds to wait before the sweep starts")
     args = parser.parse_args()
-    if args.replay:
+    runner = None
+    if args.sweep:
+        adapter, runner = sweep_host(args)
+        label = "BER sweep, read-only"
+    elif args.replay:
         from spikes.inspection.recording import ReplayAdapter
 
         adapter = ReplayAdapter(args.replay)
@@ -139,6 +217,8 @@ def main():
     Handler.session = Session(adapter, record_root=HERE / "recordings")
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"Graphion inspection spike · {label} · http://127.0.0.1:{args.port}/", flush=True)
+    if runner is not None:
+        runner.start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

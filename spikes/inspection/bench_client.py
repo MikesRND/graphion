@@ -24,11 +24,11 @@ def main():
     threading.Thread(target=lambda: (sys.stdin.read(), stop.set()), daemon=True).start()
     connection = http.client.HTTPConnection(host, port)
     polls = updates = received = 0
-    since = None
+    cursor = {}
     ready = False
     started = due = time.perf_counter()
     while not stop.is_set():
-        body = json.dumps({**request, "since": since} if path.endswith("observe") else request)
+        body = json.dumps({**request, **cursor} if path.endswith("observe") else request)
         connection.request("POST", path, body)
         response = connection.getresponse()
         data = response.read()
@@ -38,7 +38,8 @@ def main():
             received += len(data)
             if response.getheader("Content-Type") != "application/json":
                 (length,) = struct.unpack_from("<I", data)
-                since = json.loads(data[4 : 4 + length])["serial"]
+                header = json.loads(data[4 : 4 + length])
+                cursor = {"attachment": header["attachment"], "since": header["serial"]}
         if not ready:
             # The first answer is connection set-up and a full snapshot; count from the second.
             ready = True

@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 
 from spikes.inspection import document
-from spikes.inspection.adapter import Unsupported
+from spikes.inspection.adapter import Stale, Unsupported
 from spikes.inspection.snapshots import Frame, Snapshot, take
 
 # Version 1 added per-frame presence and nullable stamps; version 0 recordings assumed every output was fresh.
@@ -111,7 +111,12 @@ class ReplayAdapter:
         # A recording whose every frame was missing has no bytes, and np.memmap refuses an empty file.
         empty = payload.stat().st_size == 0
         self._frames = np.empty(0, dtype=np.uint8) if empty else np.memmap(payload, dtype=np.uint8, mode="r")
-        self._document = {**manifest["document"], "capabilities": sorted(self.capabilities)}
+        # A replay is its own attachment, distinct from the live session it was recorded from.
+        self._document = {
+            **manifest["document"],
+            "capabilities": sorted(self.capabilities),
+            "attachment": document.mint(),
+        }
         self.name = self._document["model"]
         self._cursor = 0
         self._moves = 0
@@ -135,6 +140,15 @@ class ReplayAdapter:
         """Return the recorded document with this adapter's capabilities."""
         return self._document
 
+    @property
+    def serial(self):
+        """The serial of the newest snapshot."""
+        return self._serial
+
+    def publication(self):
+        """Return the document and the cursor's position; a replay is one attachment."""
+        return self._document, self.position()
+
     def position(self):
         """Return the cursor as an execution position."""
         record = self._record()
@@ -149,8 +163,10 @@ class ReplayAdapter:
             "index": self._cursor,
         }
 
-    def read(self, path, name):
+    def read(self, path, name, attachment=None):
         """Return a recorded array; KeyError means it was not recorded."""
+        if attachment is not None and attachment != self._document["attachment"]:
+            raise Stale(attachment, self._document["attachment"])
         address = document.address(path, name)
         if address in self._values:
             return self._array(self._values[address])
@@ -172,7 +188,7 @@ class ReplayAdapter:
             return Frame(missing=entry["missing"])
         return take(self._array(entry["at"]), channel, entry["stamp"])
 
-    def snapshot(self, ports=(), blocks=(), since=None):
+    def snapshot(self, ports=(), blocks=(), since=None, attachment=None):
         """Return the snapshot at the cursor, or None when ``since`` already names it.
 
         The same contract as a live adapter's. Nothing runs here, so a snapshot
@@ -200,6 +216,7 @@ class ReplayAdapter:
                 # Recorded values are already summaries, so they go straight to where summaries are kept.
                 dict.fromkeys(blocks),
                 summaries,
+                attachment=self._document["attachment"],
             )
         return None if since is not None and latest.serial <= since else latest
 

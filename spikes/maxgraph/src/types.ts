@@ -75,12 +75,16 @@ export interface Position {
   trace: boolean;
   total: number | null;
   index?: number;
+  /** What a host calls the root it is running, such as a sweep point. */
+  label?: string;
   ticks_per_s: number | null;
   recording: { path: string; ticks: number } | null;
 }
 
 export interface ModelResponse {
   schema: string;
+  /** Opaque id of the attached root; snapshots carry the same id, and serials are ordered only within one. */
+  attachment: string;
   model: string;
   description: Description;
   /** Every port address mapped to the address of the signal it shows, resolved by the core at attachment. */
@@ -141,6 +145,7 @@ export interface LiveBlock {
 }
 
 export interface WireHeader {
+  attachment: string;
   serial: number;
   position: Position;
   frames: Record<string, FrameMeta>;

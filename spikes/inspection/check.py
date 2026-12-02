@@ -65,9 +65,41 @@ def frame(observation, probe):
     return meta.get("missing"), meta.get("stamp"), None if data is None else data.tolist()
 
 
+def cursor(observation):
+    """Return the request fields that say which snapshot a client already has."""
+    return {"attachment": observation["attachment"], "since": observation["serial"]}
+
+
+class Client:
+    """A session as seen by a client that has read the current document.
+
+    Every change it asks for names that document's attachment, as the page
+    does. The session refuses a change naming another attachment, or none;
+    ``check_stale_changes`` calls the session directly to show that.
+    """
+
+    CHANGES = ("advance", "run", "reset", "seek", "trace", "control", "record")
+
+    def __init__(self, session):
+        self.session = session
+
+    def __getattr__(self, name):
+        """Forward to the session, naming the current attachment in each change."""
+        target = getattr(self.session, name)
+        if name not in self.CHANGES:
+            return target
+
+        def change(request=None):
+            request = dict(request or {})
+            request.setdefault("attachment", self.session.adapter.document()["attachment"])
+            return target(request)
+
+        return change
+
+
 def attach(root, name):
     """Serve one model through a fresh adapter and session."""
-    return Session(NumpyFrameAdapter(root, name))
+    return Client(Session(NumpyFrameAdapter(root, name)))
 
 
 def ticks_per_second(adapter, seconds, action):
@@ -81,7 +113,7 @@ def ticks_per_second(adapter, seconds, action):
 
 def check_model(name):
     """Exercise tracing, call stepping, staleness, recording and replay on one model."""
-    session = Session(NumpyFrameAdapter(build_model(name), name))
+    session = Client(Session(NumpyFrameAdapter(build_model(name), name)))
     adapter = session.adapter
     probes = probes_for(session)
     inspect_path = probes[0]["path"]
@@ -107,10 +139,10 @@ def check_model(name):
 
     report(
         f"{name}: asking again with the same serial returns nothing",
-        session.observe({**request, "since": untraced["serial"]}) is None,
+        session.observe({**request, **cursor(untraced)}) is None,
     )
     stepped = session.advance(request)
-    newer = session.observe({**request, "since": untraced["serial"]})
+    newer = session.observe({**request, **cursor(untraced)})
     report(
         f"{name}: a client behind by one step is given the newer snapshot",
         newer is not None and newer["serial"] == stepped["serial"] and newer["position"]["tick"] == 4,
@@ -166,7 +198,7 @@ def check_model(name):
         session.record({"on": True, "path": directory})
         recorded = [comparable(session.advance(request)) for _ in range(5)]
         session.record({"on": False})
-        replay = Session(ReplayAdapter(directory))
+        replay = Client(Session(ReplayAdapter(directory)))
         replayed = [comparable(replay.advance(request)) for _ in range(5)]
         report(
             f"{name}: replay gives every frame back byte for byte, with its stamp",
@@ -175,12 +207,12 @@ def check_model(name):
         )
         replay.seek({"index": 2})
         report(f"{name}: seeking a recording returns that tick", comparable(replay.observe(request)) == recorded[1])
-        seen = replay.observe(request)["serial"]
+        seen = cursor(replay.observe(request))
         report(
             f"{name}: a recording answers nothing new until its cursor moves",
-            replay.observe({**request, "since": seen}) is None
-            and replay.advance(request)["serial"] > seen
-            and replay.observe({**request, "since": seen}) is not None,
+            replay.observe({**request, **seen}) is None
+            and replay.advance(request)["serial"] > seen["since"]
+            and replay.observe({**request, **seen}) is not None,
         )
         ended = replay.advance({"n": 99})["position"]
         report(f"{name}: a recording ends where it was stopped", ended["state"] == "ended" and ended["index"] == 5)
@@ -198,9 +230,15 @@ def check_model(name):
         ]
         if params:
             path, param = params[0]
+            replayed, live = replay.value(path, param), session.value(path, param)
+            # Each answer names the attachment it was read from; a replay is an attachment of its own.
+            tagged = (replayed.pop("attachment"), live.pop("attachment")) == (
+                replay.adapter.document()["attachment"],
+                session.adapter.document()["attachment"],
+            )
             report(
-                f"{name}: configuration arrays replay too",
-                replay.value(path, param) == session.value(path, param),
+                f"{name}: configuration arrays replay too, each tagged with its attachment",
+                tagged and replayed == live,
                 f"{path}.{param}",
             )
 
@@ -210,12 +248,12 @@ def check_model(name):
     time.sleep(0.3)
     unpolled = ticks_per_second(adapter, 0.4, lambda: time.sleep(0.01))
     blind = ticks_per_second(adapter, 0.4, lambda: session.observe(request))
-    seen = [None]
+    seen = [{}]
 
     def follow():
-        observation = session.observe({**request, "since": seen[0]})
+        observation = session.observe({**request, **seen[0]})
         if observation is not None:
-            seen[0] = observation["serial"]
+            seen[0] = cursor(observation)
 
     following = ticks_per_second(adapter, 0.4, follow)
     session.run({"on": False})
@@ -307,7 +345,7 @@ def check_publishing(name, session, probes):
 def check_unbound():
     """Attach a model whose external input nobody binds; it must be described, probed and reported as faulted."""
     try:
-        session = Session(NumpyFrameAdapter(build_model("unbound"), "unbound"))
+        session = Client(Session(NumpyFrameAdapter(build_model("unbound"), "unbound")))
     except Exception as error:
         report("unbound: a model with an unbound input can be attached", False, f"{type(error).__name__}: {error}")
         return
@@ -528,7 +566,7 @@ def check_evidence_replay():
                 else:
                     session.trace({"on": action == "trace"})
             session.record({"on": False})
-            replay = Session(ReplayAdapter(directory))
+            replay = Client(Session(ReplayAdapter(directory)))
             replayed = [comparable(replay.advance(request)) for _ in recorded]
             reasons = {meta.get("missing") for frames, _, _ in recorded for meta, _ in frames.values()}
             report(
@@ -656,7 +694,7 @@ def check_empty_recording():
         session.record({"on": False})
         size = (Path(directory) / "frames.bin").stat().st_size
         try:
-            replay = Session(ReplayAdapter(directory))
+            replay = Client(Session(ReplayAdapter(directory)))
             stepped = comparable(replay.advance(request))
             replay.seek({"index": 1})
             sought = comparable(replay.observe(request))
@@ -680,7 +718,7 @@ def check_scalar_recording():
         session.record({"on": True, "path": directory})
         live = [comparable(session.advance(request)) for _ in range(2)]
         session.record({"on": False})
-        replay = Session(ReplayAdapter(directory))
+        replay = Client(Session(ReplayAdapter(directory)))
         replayed = [comparable(replay.advance(request)) for _ in live]
         replay.seek({"index": 1})
         sought = comparable(replay.observe(request))
@@ -965,7 +1003,7 @@ def check_aliases():
         session.record({"on": True, "path": directory})
         live = [session.advance(request) for _ in range(2)]
         session.record({"on": False})
-        replay = Session(ReplayAdapter(directory))
+        replay = Client(Session(ReplayAdapter(directory)))
         replayed = [replay.advance(request) for _ in live]
         for label in pairs:
             report(
@@ -991,6 +1029,618 @@ def check_old_document():
         except ValueError as error:
             refused = str(error)
     report("recording: a document without an endpoint map is refused at load", "document/0" in refused, refused)
+
+
+SWEEP = {"points": [0.0, 4.0], "error_target": 50, "bit_cap": 60_000, "frame_size": 4096, "seed": 3}
+
+
+def run_sweep(adapter=None, hook=None):
+    """Run a small BER sweep; with an adapter, feed it every callback and then call ``hook``."""
+    from examples.ber.ber_tb import sweep
+    from spikes.inspection.host import ber_progress
+
+    progress = None
+    if adapter is not None:
+        forward = ber_progress(adapter)
+
+        def progress(tb, name, frame, frames):
+            forward(tb, name, frame, frames)
+            if hook is not None:
+                hook(tb, name, frame, frames)
+
+    results = sweep(SWEEP["points"], **{k: v for k, v in SWEEP.items() if k != "points"}, progress=progress)
+    if adapter is not None:
+        adapter.finish()
+    return results
+
+
+def check_host_sweep():
+    """Check the read-only host adapter against the BER sweep."""
+    from spikes.inspection.host import NOT_CAPTURED, HostAdapter
+
+    bare = run_sweep()
+
+    # Nobody watching: the sweep publishes but copies nothing, and its results are untouched.
+    idle = HostAdapter("ber sweep")
+    unwatched = run_sweep(idle)
+    report(
+        "host: an unwatched sweep publishes at every callback and copies nothing",
+        idle.publishes > 0 and idle.copies == 0,
+        f"{idle.publishes} publishes, {idle.copies} copies",
+    )
+
+    adapter = HostAdapter("ber sweep")
+    session = Client(Session(adapter))
+    probes = [
+        {"id": "scope", "path": "root/prbs", "port": "y"},
+        {"id": "thumb", "path": "root/prbs", "port": "y"},
+        {"id": "alias", "path": "root/delay", "port": "x"},
+        {"id": "mapper", "path": "root/mapper", "port": "y"},
+    ]
+    request = {"probes": probes}
+    seen = {"docs": {}, "snapshots": [], "cursor_ok": [], "held": None, "first": [], "observer_after_first": []}
+
+    def hook(tb, name, frame, frames):
+        doc = adapter.document()
+        observation = session.observe(request)
+        if frame == 0:
+            # A new root's leases start empty, so its first publication has no frames. Called back again
+            # before its first iteration, the host copies what this request just leased.
+            adapter.progress(tb, f"{name} {tb.ebn0_db:g} dB", 0, frames)
+            observation = session.observe(request)
+        snapshot = adapter._latest
+        seen["snapshots"].append(snapshot)
+        seen["docs"].setdefault(doc["attachment"], (name, doc, []))[2].append(observation)
+        seen["cursor_ok"].append(observation["attachment"] == doc["attachment"] == snapshot.attachment)
+        if frame == 0:
+            seen["first"].append({probe: meta.get("missing") for probe, meta in observation["frames"].items()})
+        elif adapter._observer is not None:
+            seen["observer_after_first"].append(adapter._observer.watching)
+        if seen["held"] is None and snapshot.frames.get(("root/prbs::y", 0), Frame()).data is not None:
+            frame0 = snapshot.frames[("root/prbs::y", 0)]
+            seen["held"] = (frame0, frame0.data.copy())
+
+    from spikes.inspection.snapshots import Frame
+
+    inspected = run_sweep(adapter, hook)
+    report(
+        "host: results are identical with inspection off, unwatched and watched, for one seed and budget",
+        repr(bare) == repr(unwatched) == repr(inspected),
+        f"{len(bare)} points",
+    )
+    data_frames = sum(1 for snap in seen["snapshots"] for frame in snap.frames.values() if frame.data is not None)
+    widest = max(len(snap.frames) for snap in seen["snapshots"])
+    report(
+        "host: four probes on two signals cost one copy per signal per published snapshot",
+        adapter.copies == data_frames and widest == 2,
+        f"{adapter.copies} copies over {len(seen['snapshots'])} snapshots, at most {widest} signals each",
+    )
+    held, copied = seen["held"]
+    report("host: a snapshot held past later publishes keeps its bytes", np.array_equal(held.data, copied))
+    report(
+        "host: every answer's attachment matches the document it was resolved against",
+        all(seen["cursor_ok"]) and len(seen["docs"]) == 2 * len(SWEEP["points"]),
+        f"{len(seen['docs'])} attachments",
+    )
+    report(
+        "host: at the frame-zero callback outputs are unrun; the first-iteration observation then stops",
+        # The very first callback precedes every lease, so its snapshot has no frames to judge.
+        any(seen["first"])
+        and all(set(missing.values()) == {"unrun"} for missing in seen["first"] if missing)
+        and seen["observer_after_first"]
+        and not any(seen["observer_after_first"]),
+    )
+
+    # BPSK to QPSK at one 4,096-bit frame: prbs.y keeps its length and doubles its rate; mapper.y keeps
+    # its rate and halves its length.
+    by_mod = {}
+    for name, doc, observations in seen["docs"].values():
+        last = observations[-1]
+        by_mod[name] = (doc, last)
+
+    def rate(doc, path, port):
+        return doc["facts"][path]["ports"][port]["rate"]["hz"]
+
+    (bpsk, b_obs), (qpsk, q_obs) = by_mod["BPSK"], by_mod["QPSK"]
+    report(
+        "host: from BPSK to QPSK prbs.y keeps 4,096 samples and goes from 1 to 2 MHz",
+        b_obs["frames"]["scope"]["total"] == q_obs["frames"]["scope"]["total"] == 4096
+        and (rate(bpsk, "root/prbs", "y"), rate(qpsk, "root/prbs", "y")) == (1e6, 2e6),
+    )
+    report(
+        "host: from BPSK to QPSK mapper.y stays at 1 MHz and goes from 4,096 to 2,048 samples",
+        (b_obs["frames"]["mapper"]["total"], q_obs["frames"]["mapper"]["total"]) == (4096, 2048)
+        and rate(bpsk, "root/mapper", "y") == rate(qpsk, "root/mapper", "y") == 1e6,
+    )
+    stamps_seen = {
+        meta.get("stamp") for _, _, obs in seen["docs"].values() for o in obs for meta in o["frames"].values()
+    }
+    report("host: later iterations ran unobserved, so stamps are unknown", stamps_seen <= {None, 1}, str(stamps_seen))
+
+    # A client whose cursor names an earlier attachment is answered even if its serial is current.
+    final = adapter._latest
+    old = next(iter(seen["docs"]))
+    answered = session.observe({**request, "attachment": old, "since": final.serial})
+    report(
+        "host: a changed attachment is answered even when the serials coincide",
+        answered is not None and answered["attachment"] == final.attachment,
+    )
+
+    # After the sweep: aliases of captured signals answer from the final snapshot; others were not captured.
+    late = session.observe(
+        {
+            "probes": [
+                {"id": "late-alias", "path": "root/delay", "port": "x"},
+                {"id": "late-other", "path": "root/rx", "port": "y"},
+            ]
+        }
+    )
+    frozen = final.frames[("root/prbs::y", 0)]
+    report(
+        "host: after the sweep a new alias of a captured signal returns its frozen samples",
+        late["position"]["state"] == "ended"
+        and late.array("late-alias") is not None
+        and late.array("late-alias").tobytes() == frozen.data.tobytes(),
+    )
+    report(
+        "host: after the sweep a probe on an uncaptured signal says it was not captured",
+        late["frames"]["late-other"] == {"missing": NOT_CAPTURED},
+        str(late["frames"]["late-other"]),
+    )
+
+    try:
+        session.advance({})
+        read_only = False
+    except Unsupported:
+        read_only = True
+    capabilities = adapter.document()["capabilities"]
+    report(
+        "host: the session is read-only and advertises no execution, trace, write or record capability",
+        read_only and not any(c.startswith(("execution", "trace", "values.write", "record")) for c in capabilities),
+        str(capabilities),
+    )
+    adapter.close()
+
+
+def check_host_race():
+    """Check that a root replaced between resolving a request and snapshotting it is resolved again."""
+    from spikes.inspection.host import HostAdapter
+
+    adapter = HostAdapter("race")
+    session = Client(Session(adapter))
+    first, second = fixtures.build(fixtures.Pick), fixtures.build(fixtures.Schedule)
+    adapter.progress(first, "first", 0, 2)
+    old = adapter.document()["attachment"]
+    original = adapter.snapshot
+    calls = []
+
+    def replacing(*args, **kwargs):
+        if not calls:
+            adapter.progress(second, "second", 0, 2)
+        calls.append(args)
+        return original(*args, **kwargs)
+
+    adapter.snapshot = replacing
+    # An alias that exists only in the replacing root: it resolves to itself first, then to its producer.
+    request = {"probes": [{"id": "src", "path": "root/delay", "port": "x"}]}
+    observation = session.observe(request)
+    resolved = list(calls)
+    new = adapter.document()["attachment"]
+    # The replacing root's snapshot was made before this probe was leased; the next one carries it.
+    adapter.progress(second, "second", 0, 2)
+    later = session.observe(request)
+    report(
+        "host race: probes are resolved again against the replacing root's document",
+        observation["attachment"] == new != old
+        and [tuple(call[0]) for call in resolved] == [(("root/delay::x", 0),), (("root/src::y", 0),)]
+        and later["frames"].get("src") == {"missing": "unrun"},
+        f"{len(resolved)} snapshot calls, then {later['frames'].get('src')}",
+    )
+    adapter.close()
+
+
+def check_host_fault():
+    """Check that a host failure keeps the last published snapshot and reports the fault."""
+    from spikes.inspection.host import HostAdapter
+
+    adapter = HostAdapter("poison")
+    session = Client(Session(adapter))
+    root = fixtures.build(fixtures.Poison)
+    request = {"probes": [{"id": "y", "path": "root/ones", "port": "y"}]}
+    adapter.progress(root, "poison", 0, 3)
+    session.observe(request)
+    root.run()
+    adapter.progress(root, "poison", 1, 3)
+    published = session.observe(request)
+    root.ones.poison = True
+    try:
+        root.run()
+    except RuntimeError as error:
+        adapter.fail(error)
+    after = session.observe(request)
+    report(
+        "host fault: the last published frame stays, and the position says the host failed",
+        frame(published, "y") == (None, 1, [1.0, 1.0])
+        and frame(after, "y") == (None, 1, [1.0, 1.0])
+        and after["position"]["state"] == "faulted"
+        and "deliberate fault" in after["position"]["error"],
+        str(after["position"]["error"]),
+    )
+    adapter.close()
+
+
+def check_host_leases():
+    """Check that a request resolved against an earlier root renews nothing in the current one."""
+    from spikes.inspection.host import HostAdapter
+
+    adapter = HostAdapter("leases")
+    session = Session(adapter)
+    first, second = fixtures.build(fixtures.Schedule), fixtures.build(fixtures.Rewired)
+    probe = {"id": "x", "path": "root/delay", "port": "x"}
+    adapter.progress(first, "first", 0, 2)
+    old = adapter.document()["attachment"]
+    session.observe({"probes": [probe]})
+    adapter.progress(second, "second", 0, 2)
+    second.run()
+    adapter.progress(second, "second", 1, 2)
+    # A request resolved against the first root, where delay.x is src.y, arrives after the second attached.
+    adapter.snapshot([("root/src::y", 0)], (), None, old)
+    session.observe({"probes": [probe]})
+    before = adapter.copies
+    second.run()
+    adapter.progress(second, "second", 2, 2)
+    published = adapter._latest
+    report(
+        "host leases: a late request about an earlier root costs the current one no copy",
+        set(published.frames) == {("root/alt::y", 0)} and adapter.copies - before == 1,
+        f"{sorted(published.frames)}, {adapter.copies - before} copies",
+    )
+    adapter.close()
+
+
+def check_stale_changes():
+    """Check that every change naming another attachment, or none, is refused before it takes effect."""
+    from spikes.inspection.adapter import Stale
+
+    session = Session(NumpyFrameAdapter(fixtures.build(fixtures.Pick), "pick"))
+    adapter = session.adapter
+    current = adapter.document()["attachment"]
+    session.advance({"attachment": current})
+    stale = {"attachment": "0123456789abcdef"}
+
+    def refused(action, request):
+        try:
+            getattr(session, action)({**stale, **request})
+        except Stale:
+            return True
+        return False
+
+    effects = {}
+    effects["advance"] = refused("advance", {}) and adapter.position()["tick"] == 1
+    ran = refused("run", {"on": True})
+    time.sleep(0.2)
+    effects["run"] = ran and adapter.position()["state"] != "running" and adapter.position()["tick"] == 1
+    effects["reset"] = refused("reset", {}) and adapter.position()["tick"] == 1
+    effects["trace"] = refused("trace", {"on": True}) and not adapter.position()["trace"]
+    effects["control"] = (
+        refused("control", {"path": "root", "name": "pick", "value": 1}) and adapter.blocks["root"].pick == 0
+    )
+    with tempfile.TemporaryDirectory() as directory:
+        target = Path(directory) / "stale"
+        effects["record"] = refused("record", {"on": True, "path": str(target)}) and session.recorder is None
+        effects["record"] = effects["record"] and not target.exists()
+        # A recording to replay, made by a client that names the attachment.
+        Client(session).record({"on": True, "path": str(Path(directory) / "made")})
+        for _ in range(3):
+            Client(session).advance({})
+        Client(session).record({"on": False})
+        replay = Session(ReplayAdapter(Path(directory) / "made"))
+        Client(replay).seek({"index": 1})
+        try:
+            replay.seek({**stale, "index": 3})
+            effects["seek"] = False
+        except Stale:
+            effects["seek"] = replay.adapter.position()["index"] == 1
+    try:
+        session.advance({})
+        effects["no attachment"] = False
+    except Stale:
+        effects["no attachment"] = adapter.position()["tick"] == 4
+    report(
+        "stale: advance, run, reset, trace, control, record, seek and an unnamed change all take no effect",
+        all(effects.values()),
+        ", ".join(name for name, ok in effects.items() if not ok) or f"{len(effects)} refused",
+    )
+    lines = [event["text"] for event in session.events()]
+    # The live session's own refusals; the replay's seek is in the replay session's history.
+    actions = ["advance", "run", "reset", "trace", "control", "record", "advance"]
+    expected = [f"{action} rejected: requested 0123456789abcdef, current {current}, serial " for action in actions]
+    expected[-1] = f"advance rejected: requested None, current {current}, serial "
+    report(
+        "stale: each refusal is in the history, naming the change, both attachments and the serial",
+        len(lines) == len(expected)
+        and all(line.startswith(prefix) for line, prefix in zip(lines, expected, strict=True)),
+        lines[4] if len(lines) > 4 else str(lines),
+    )
+    adapter.close()
+
+
+def check_host_lifecycle():
+    """Check the host session's lifecycle: one publisher, one terminal publication, fixed after it."""
+    import threading
+
+    from spikes.inspection.adapter import Pending, Stale
+    from spikes.inspection.host import HostAdapter
+
+    waiting = Session(HostAdapter("waiting"))
+    try:
+        waiting.document()
+        pending = False
+    except Pending:
+        pending = True
+    failed = Session(HostAdapter("failed"))
+    failed.adapter.fail(ValueError("no points"))
+    try:
+        failed.document()
+        reported = False
+    except Unsupported as error:
+        reported = "ValueError: no points" in str(error)
+    report(
+        "host lifecycle: before the first root a document is pending, or says why the host failed", pending and reported
+    )
+
+    for event in ("finish", "fail"):
+        _check_host_stop(event)
+
+    # Transitions come from the host's thread only; a document and its position come from one publication.
+    adapter = HostAdapter("threads")
+    session = Session(adapter)
+    first, second = fixtures.build(fixtures.Pick), fixtures.build(fixtures.Schedule)
+    adapter.progress(first, "first", 0, 2)
+    adapter.progress(second, "second", 0, 2)
+    errors = []
+    other = threading.Thread(target=lambda: errors.append(_raises(adapter.finish)))
+    other.start()
+    other.join()
+    doc = session.document()
+    report(
+        "host lifecycle: a transition from another thread is refused; a document and its position are one publication",
+        errors == [True]
+        and adapter._latest.position["state"] == "running"
+        and doc["position"]["label"] == "second"
+        and doc["attachment"] == adapter._latest.attachment,
+    )
+    try:
+        session.value("root", "pick", "0123456789abcdef")
+        refused = False
+    except Stale:
+        refused = True
+    report("host lifecycle: a configuration read for another attachment is refused", refused)
+    adapter.close()
+
+
+def _check_host_stop(event):
+    """Check one way a host stops, with a long poll and a paused reader in flight."""
+    import threading
+
+    from spikes.inspection import host
+    from spikes.inspection.host import NOT_CAPTURED, HostAdapter
+
+    adapter = HostAdapter(event)
+    session = Session(adapter)
+    root = fixtures.build(fixtures.Poison)
+    request = {"probes": [{"id": "y", "path": "root/ones", "port": "y"}]}
+    adapter.progress(root, "poison", 0, 3)
+    session.observe(request)
+    root.run()
+    adapter.progress(root, "poison", 1, 3)
+    current = session.observe(request)
+    attachment, serial = current["attachment"], current["serial"]
+
+    # A long poll in flight when the host stops wakes with the terminal publication.
+    polled = {}
+    hold, host.HOLD_SECONDS = host.HOLD_SECONDS, 10.0
+    try:
+        poller = threading.Thread(
+            target=lambda: polled.update(o=session.observe({**request, "attachment": attachment, "since": serial}))
+        )
+        poller.start()
+        waited = until(lambda: len(adapter._news._waiters) == 1)
+        # A reader paused after taking the running publication, resumed once the host has stopped.
+        paused, resume, read = threading.Event(), threading.Event(), {}
+        attached = adapter._published[0]
+        lease = attached.lease
+
+        def pausing(ports, blocks):
+            if threading.current_thread().name == "paused-reader":
+                paused.set()
+                resume.wait(5)
+            return lease(ports, blocks)
+
+        attached.lease = pausing
+        late = {"probes": [{"id": "late", "path": "root/ones", "port": "y"}]}
+        reader = threading.Thread(target=lambda: read.update(o=session.observe(late)), name="paused-reader")
+        reader.start()
+        paused.wait(5)
+        if event == "finish":
+            adapter.finish()
+        else:
+            adapter.fail(RuntimeError("host gave up"))
+        poller.join(5)
+        resume.set()
+        reader.join(5)
+    finally:
+        host.HOLD_SECONDS = hold
+    terminal = "ended" if event == "finish" else "faulted"
+    woke = polled["o"]
+    report(
+        f"host lifecycle ({event}): a long poll in flight wakes once, with the terminal state at the next serial",
+        waited and woke["serial"] == serial + 1 and woke["position"]["state"] == terminal,
+        f"serial {woke['serial']}, {woke['position']['state']}",
+    )
+    resumed = read["o"]
+    later = [session.observe(late) for _ in range(3)]
+    report(
+        f"host lifecycle ({event}): a reader paused across the stop answers from the publication it took, "
+        "and publishes nothing",
+        resumed["serial"] == serial
+        and resumed["position"]["state"] == "running"
+        and frame(resumed, "late") == (None, 1, [1.0, 1.0])
+        and adapter.serial == serial + 1,
+        f"serial {resumed['serial']}, {resumed['position']['state']}",
+    )
+    report(
+        f"host lifecycle ({event}): every later reader sees {terminal} at that one serial",
+        all(o["serial"] == serial + 1 and o["position"]["state"] == terminal for o in later)
+        and adapter.serial == serial + 1
+        and session.document()["position"]["state"] == terminal,
+        str([o["serial"] for o in later]),
+    )
+    uncaptured = session.observe({"probes": [{"id": "rx", "path": "root", "port": "nothing"}]})
+    report(
+        f"host lifecycle ({event}): a late probe on an uncaptured signal is answered at that serial too",
+        uncaptured["serial"] == serial + 1 and uncaptured["frames"]["rx"] == {"missing": NOT_CAPTURED},
+        str(uncaptured["frames"]),
+    )
+    try:
+        adapter.progress(root, "poison", 2, 3)
+        final = False
+    except RuntimeError:
+        final = adapter.serial == serial + 1
+    events = [e["event"] for e in session.events()]
+    report(
+        f"host lifecycle ({event}): {terminal} is final, and the history says when the root attached and stopped",
+        final and events == ["attached", terminal],
+        str(events),
+    )
+    adapter.close()
+
+
+def check_host_values():
+    """Check that a configuration value is tagged with, and read from, the attachment the client names."""
+    from fractions import Fraction
+
+    from examples.ber.ber_tb import BerTestbench, bpsk, qpsk
+    from graphion import Ctx
+    from spikes.inspection.adapter import Stale
+    from spikes.inspection.host import HostAdapter
+
+    def testbench(table):
+        tb = BerTestbench(constellation=table, ebn0_db=1.0, seed=0)
+        tb.setup(Ctx(n=64, channels=1, rate=Fraction((len(table).bit_length() - 1) * 1_000_000)))
+        return tb
+
+    adapter = HostAdapter("values")
+    session = Session(adapter)
+    adapter.progress(testbench(bpsk()), "BPSK", 0, 1)
+    a = adapter.document()["attachment"]
+    first = session.value("root", "constellation", a)
+    adapter.progress(testbench(qpsk()), "QPSK", 0, 1)
+    b = adapter.document()["attachment"]
+    second = session.value("root", "constellation", b)
+    try:
+        session.value("root", "constellation", a)
+        late = False
+    except Stale:
+        late = True
+    report(
+        "host values: a configuration value names its attachment, and one asked of a replaced root is refused",
+        first["attachment"] == a
+        and second["attachment"] == b
+        and first["shape"] == [2]
+        and second["shape"] == [4]
+        and late,
+        f"{first['shape']} then {second['shape']}",
+    )
+    adapter.close()
+
+
+def until(condition, seconds=5.0):
+    """Wait until a condition holds, by a clock that only moves forward; say whether it did."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.005)
+    return False
+
+
+def check_host_startup():
+    """Check that a host which never attaches a root ends start-up with a reason, not an endless wait."""
+    import argparse
+    import contextlib
+    import io
+
+    from spikes.inspection import server
+
+    def started(**overrides):
+        fields = {"start": 0.0, "stop": 0.0, "step": 1.0, "error_target": 1e9, "bit_cap": 8192, "frame_size": 4096}
+        args = argparse.Namespace(**{**fields, "seed": 0, "delay": 0.0, **overrides})
+        adapter, runner = server.sweep_host(args)
+        with contextlib.redirect_stdout(io.StringIO()):
+            runner.start()
+            runner.join(30)
+        try:
+            Session(adapter).document()
+        except Unsupported as error:
+            return str(error)
+        except Exception as error:  # Anything else, Pending included, is the failure this check is about.
+            return f"not final: {type(error).__name__}: {error}"
+        return "attached"
+
+    empty = started(start=1.0, stop=0.0)
+    negative = started(delay=-1.0)
+    try:
+        server._seconds("-1")
+        parsed = False
+    except argparse.ArgumentTypeError:
+        parsed = True
+    report(
+        "host start-up: an empty sweep ends without attaching, and says so",
+        empty == "the host ended without attaching a model",
+        empty,
+    )
+    report(
+        "host start-up: a failure before the sweep starts is reported, and a negative delay is refused when parsed",
+        negative.startswith("the host failed before attaching a model: ValueError") and parsed,
+        negative,
+    )
+
+
+def check_value_errors():
+    """Check that a configuration value which cannot be plotted is refused with the reason."""
+    import contextlib
+    import types
+
+    stub = types.SimpleNamespace(
+        document=lambda: {"attachment": "a"},
+        read=lambda path, name, attachment: np.zeros(65537),
+        safe=contextlib.nullcontext,
+    )
+    try:
+        Session(stub).value("root", "big")
+        reason = None
+    except ValueError as error:
+        reason = str(error)
+    try:
+        views.value_payload(np.array(["a", "b"]))
+        text = None
+    except ValueError as error:
+        text = str(error)
+    report(
+        "values: one too large or not numeric to plot is refused, saying why",
+        reason == "cannot plot 65,537 elements; a plotted value has at most 65,536"
+        and "only numeric arrays" in (text or ""),
+        f"{reason} | {text}",
+    )
+
+
+def _raises(call):
+    try:
+        call()
+    except RuntimeError:
+        return True
+    return False
 
 
 class _Mode(enum.Enum):
@@ -1065,6 +1715,15 @@ def main():
     check_endpoints()
     check_aliases()
     check_old_document()
+    check_host_sweep()
+    check_host_race()
+    check_host_fault()
+    check_host_leases()
+    check_stale_changes()
+    check_host_lifecycle()
+    check_host_values()
+    check_host_startup()
+    check_value_errors()
     check_values()
     print(f"{sum(RESULTS)} of {len(RESULTS)} checks passed")
     sys.exit(0 if all(RESULTS) else 1)

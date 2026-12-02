@@ -28,6 +28,19 @@ uv run --locked python -m spikes.inspection.server --replay spikes/inspection/re
 Recordings are made with the page's **Record** button and land in
 `spikes/inspection/recordings/` (not tracked).
 
+To watch the BER sweep while it runs, read-only:
+
+```bash
+uv run --locked python -m spikes.inspection.server --sweep --stop 4 --bit-cap 200000
+```
+
+The sweep starts with the server, on a thread of its own, and runs the
+example's `sweep()` with its own loop and timing. `--start`, `--stop` and
+`--step` choose the Eb/N0 points in dB; `--error-target`, `--bit-cap`,
+`--frame-size` and `--seed` are passed to `sweep()`, and `--delay` waits that
+many seconds before starting it. When it ends, the server prints the results
+and keeps serving the final snapshot.
+
 ## Parts
 
 | File | Role |
@@ -37,21 +50,26 @@ Recordings are made with the page's **Record** button and land in
 | `adapter.py` | The live adapter for the Python/NumPy frame profile. The only code that touches block objects. Runs the model on its own thread, publishes snapshots, and decides which ports may be shown. |
 | `observer.py` | Observes run entry points with `sys.monitoring` and keeps each producer's production evidence: whether it has produced since reset, and the tick of its last observed production. |
 | `recording.py` | Writes the session's stream to disk, and a replay adapter that serves it back through the same snapshot contract. |
+| `host.py` | A read-only adapter for a model whose host owns setup, execution and timing, fed only from the host's progress callback. `ber_progress()` adapts the BER sweep's callback to it. |
 | `session.py` | One protocol over any adapter, for any number of clients. Never touches a block. |
 | `wire.py` | The binary form of an observation: a JSON header, then every frame's raw bytes. |
 | `views.py` | Summaries of live values, and NumPy reference reductions the page's own are checked against. |
-| `server.py` | HTTP transport: URLs mapped to session calls, connections kept alive. |
+| `server.py` | HTTP transport: URLs mapped to session calls, connections kept alive. Also starts the BER sweep in `--sweep` mode. |
 | `check.py`, `fixtures.py`, `bench.py`, `bench_client.py`, `dsp_fixture.py`, `verify.sh` | Checks and the small models they use, speed measurements, and the full run of both. |
 
 The adapter contract is small: `capabilities`, `document()`, `position()`,
-`snapshot(ports, blocks, since)`, `safe()`, `read()`, `advance()`, `reset()`,
-and the optional `run()`, `set_trace()`, `write_control()` and `seek()`. A
-client offers only what the adapter advertises.
+`publication()` (a document and its position, read together),
+`snapshot(ports, blocks, since, attachment)`, `safe()`,
+`read(path, name, attachment)`, `advance()`, `reset()`, and the optional
+`run()`, `set_trace()`, `write_control()` and `seek()`. `attachment` names the
+document the request was resolved against. A client offers only what the
+adapter advertises.
 
 ## How a client is served
 
-A client sends the probes it shows, the block it inspects, and the serial of
-the last snapshot it was given. The server keeps nothing per client. Execution
+A client sends the probes it shows, the block it inspects, and its cursor:
+the attachment and serial of the last snapshot it was given. The server keeps
+nothing per client. Execution
 state belongs to the adapter and is shared, so a step taken in one window is
 seen by every other.
 
@@ -68,6 +86,20 @@ seen by every other.
 - **Stamps are captured with the data.** Each frame carries the stamp that
   was true when its bytes were copied, and the snapshot is swapped in by
   reference, so a slow client can still be sending one while the next is made.
+- **A serial is ordered only within one attachment.** Every document carries
+  an opaque attachment id, minted when the adapter attaches a root, and every
+  snapshot carries the id of the document it was resolved against. A request
+  whose attachment is not the current one is answered in full, even when the
+  serials happen to coincide. The client never applies an answer about another
+  attachment: it fetches the current document, and if the attachment really
+  changed it rebinds and starts a new cursor at serial zero. The same covers
+  a restarted server, whose serials start again, so the page needs no reload.
+  Late answers, document requests included, cannot undo a newer state.
+- **A change names its attachment too.** A step, run, reset, trace switch,
+  control write, recording or seek that names another attachment, or none, is
+  refused with `409` before it takes effect. The page fetches the current
+  document and says nothing was done; the user issues the change again if
+  they still mean it.
 - **`since` makes an unchanged model cheap.** A request naming the current
   serial gets an empty 204. While the model runs, such a request is held until
   the publish it armed, for at most one period, so a client asking in a loop
@@ -110,6 +142,81 @@ refused), so replay and seek show what the live view showed.
 `since` is a snapshot serial, not a tick: at a call-step pause the data changes
 while the tick does not.
 
+## A host-driven model: the BER sweep
+
+The sweep builds a new root for every point and runs its own loop. Its only
+hook is `progress(tb, name, frame, frames)`, called with `frame` 0 before the
+first iteration and then about ten times a second. `host.py` is fed from that
+hook and nothing else.
+
+**The host's thread is the only publisher.** The host session's lifecycle is
+small, and every transition is made by the host's thread; a transition from
+any other thread, or one the table lacks, is refused.
+
+| State | Event | Result |
+| --- | --- | --- |
+| Waiting for a first root | First callback for A | Publish A running, under a new attachment id |
+| Running A | Callback for A | Publish A's next snapshot |
+| Running A | First callback for B | Publish B running, under a new attachment id |
+| Waiting or running | Host finishes or fails | Publish the terminal state once, with any error |
+| Ended or faulted | A late probe | Answered from the final publication; state and serial stay |
+
+Each publication is one reference to an attachment and a snapshot of it.
+Request threads read publications and never make one, so a document and its
+position, or a snapshot and its frames, always come from one root.
+
+- **A new root's document** is composed when its first callback arrives: the
+  core resolves its endpoints and a new attachment id is minted. The shared
+  observer is armed for the root's first iteration, and that observation ends
+  when the root's first `run()` returns, since the next callback may come many
+  iterations later. Later iterations run unobserved, so their stamps are
+  unknown; the outputs stay displayable.
+- **Each attachment has its own leases.** A request is resolved against one
+  attachment's document and renews leases in that attachment only, so a late
+  request about an earlier root cannot make the current one copy a signal it
+  would not resolve to. A root's first publication therefore has no frames;
+  a client rebinding to it is copied from the next callback.
+- **Snapshots are made on the host's thread**, in the callback, with the same
+  frame copy as the live adapter. Polling and socket writes stay on request
+  threads, and the host never waits for a client. A long poll wakes on a new
+  root as well as a new serial.
+- **A request is resolved against one attachment.** The session takes the
+  published document, resolves every probe against it, and takes a snapshot.
+  If the snapshot's attachment differs, because the host replaced its root in
+  between, it resolves again. Separate requests may straddle a root change;
+  each answer is consistent in itself, and a page applies it only to the
+  attachment it shows.
+- **Each window rebinds on its own.** The diagram page and a popped-out scope
+  each clear their frames, trace and stamps, and rebind a probe by path, block
+  definition, port and channel. A pop-out gets the definition from the page
+  that opened it, so one that opens after a replacement still rebinds by what
+  was clicked. Zoom and markers are reset when the probe's dtype, shape or rate
+  changed, kept otherwise; plots drawn inside a block, and defaults the user
+  hid, stay with a block of the same definition. A probe the new root cannot
+  show is marked unavailable and no longer asked for.
+- **When the sweep ends** that is published once, as the next serial. A probe
+  added after it is answered at that same serial, from the final frames if its
+  signal was captured, alias or not, and as
+  `missing: "not captured before sweep ended"` otherwise. If the sweep fails,
+  the position says why.
+- **Before the first root** a document request is answered `503` and pages
+  ask again, saying they are waiting. A host that fails before attaching
+  anything is reported with its error, and one that ends without attaching
+  anything (an empty range of points) says so; neither is waited for.
+  `--delay` holds the sweep back so a page can be opened first.
+- **It is read-only.** The adapter advertises no execution, trace, write or
+  record capability and refuses those calls; the page hides those controls.
+  A configuration value is read from the attachment the client names and
+  tagged with it, and the page draws it only if it still shows that one. A
+  plot already on screen is redrawn from the new root's value when the root
+  changes. A value that cannot be plotted, such as one over 65,536 elements,
+  is refused with the reason.
+- **A short history** (`GET /api/history`) keeps the last 64 attachments,
+  terminal states and refused stale changes, each with attachment and serial,
+  for example `control rejected: requested A, current B, serial 42`. It says
+  why a page refreshed without interleaved thread logs, and costs nothing per
+  block call.
+
 ## What was checked
 
 ```bash
@@ -120,14 +227,16 @@ runs everything. All passed on the last run.
 
 | Check | Result |
 | --- | --- |
-| Layer checks in Python: two example models, the unbound and bound models, presence and freshness fixtures, observer ownership, a host profiler, endpoint resolution and aliases, awkward values | 121 of 121 |
-| Freshness as the diagram and pop-out derive it, in Node | 7 of 7 |
+| Layer checks in Python: two example models, the unbound and bound models, presence and freshness fixtures, observer ownership, a host profiler, endpoint resolution and aliases, the BER sweep host adapter and its lifecycle, stale changes, start-up without a root, awkward values | 156 of 156 |
+| Freshness, probe rebinding and in-block plots as the diagram and pop-out derive them, in Node | 11 of 11 |
+| The client's attachment cursor, refused changes, tagged values, plot errors and waiting to start, against scripted replies, in Node | 22 of 22 |
 | The page's transforms against NumPy, in Node | 56 of 56 |
 | The scope component alone, in headless Chrome | 29 of 29 |
 | The page against live BER | 29 of 29 |
 | The page against live DDC | 32 of 32 |
 | The page against a DDC recording, no model | 12 of 12 |
 | The page against a model with an unbound input | 5 of 5 |
+| The page and pop-outs against the BER sweep: waiting to start, a server restart, a late pop-out, configuration plots, a failed start | 26 of 26 |
 
 - **Call tracing is switchable.** Off removes the instrumentation after the
   first tick; on gives call spans and a stamp for every production.
@@ -153,6 +262,30 @@ runs everything. All passed on the last run.
   that injects a fault.
 - **NaN, infinity, complex and enum values** in State or Controls summarize to
   strict JSON.
+- **A host replacing its root under an open pop-out.** With prbs.y popped out
+  and mapper.y in the page, each window holds an answer about one sweep point,
+  waits until both show the next, and is then handed the held answer. Both
+  discard it and keep the newer point's frames. From BPSK to QPSK, prbs.y keeps
+  4,096 samples and goes from 1 to 2 MHz, mapper.y stays at 1 MHz and goes
+  from 4,096 to 2,048 samples, and zoom and markers are reset; between two
+  BPSK points they are kept, as is a plot chosen inside a block. A pop-out
+  whose first document request is held until the next point rebinds by the
+  definition that was clicked. After a server restart both windows follow the
+  new attachment at a lower serial without reloading.
+- **A stale change takes no effect.** Each of advance, run, reset, trace,
+  control, record and seek, sent with another attachment or none, is refused
+  and its side effect checked absent: the tick, the running state, the trace
+  setting, the Control's value, the recording directory and the replay cursor.
+  Each refusal is in the history.
+- **The host session stops once.** For both finish and failure, a long poll in
+  flight wakes with the terminal state at the next serial; a reader paused
+  after taking the running publication answers from it and publishes nothing;
+  every later reader, and late probes, see the terminal state at that serial;
+  and a callback after it is refused.
+- **The sweep's results are unchanged by inspection**: identical with the
+  adapter off, attached and unwatched, and watched, for one seed and budget.
+  An unwatched sweep copies nothing; probes on two signals cost one copy per
+  signal per published snapshot, aliases included.
 
 ## Model speed
 
@@ -286,8 +419,10 @@ to work around something the core does not offer.
 - **Which axis is the channel.** The layer assumes axis 0 of a 2-D port. The
   declared shape names its axes (`C`, `N`), so this could be read instead of
   assumed.
-- **A place to stand at a tick boundary.** The adapter owns the loop here. A
-  host script that owns its own loop has no hook to publish from.
+- **A place to stand at a tick boundary.** The live adapter owns its loop.
+  The BER sweep happens to offer a progress callback, which was enough for a
+  read-only view; a host script without one has no hook to publish from, and
+  nothing tells the layer that a host's iteration began or failed.
 - **What state a model is in after a hook raises.** The layer reports the
   fault and offers only reset.
 - **Display hints and source locations** still come from the layer's own
@@ -309,10 +444,9 @@ includes it.
   observing; closing it leaves its successor untouched. Graphion reserves a
   free tool id (3 or 4 first), never one a profiler or debugger already holds,
   and fails to attach if none is free. The last observer to close releases it.
-- **One model per process**, built by name. A host script that owns its own
-  loop, and models that are rebuilt (the BER sweep), are not handled.
+- **One model per process**, built by name, or one host-driven sweep. A host
+  is supported only through a progress callback it calls between iterations,
+  and only read-only.
 - **Freshness with tracing off is unknown** after the first tick, and says so.
-- **Restarting the server needs a page reload**: snapshot serials start again
-  and the page would wait for one above the last it saw.
 - **A recording started or stopped in one window** shows in another only at
   its next change of state.

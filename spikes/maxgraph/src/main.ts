@@ -19,7 +19,7 @@ import {
   TooltipHandler,
 } from '@maxgraph/core';
 import { Client, type Watch } from './client';
-import { dtypeName, frameNote, frameText, isStale, signalFor } from './frames';
+import { axesOf, type Definition, definitionOf, dtypeName, frameNote, frameText, inBlockFor, isStale, probeProblem, signalFor } from './frames';
 import { type LaidNode, layoutModel, PORT, PORT_PITCH, PORT_TOP, portsOf } from './layout';
 import { drawLines, drawThumb } from './plots';
 import { createScope, type ScopeHandle } from './scope';
@@ -62,6 +62,10 @@ interface Scope {
   host: HTMLElement;
   stats: HTMLElement;
   meta?: FrameMeta;
+  /** The block the scope was opened on; a replaced model must still have it at the same path. */
+  definition: Definition | null;
+  /** Why the current model cannot show this scope; an unavailable scope is not asked for. */
+  unavailable?: string;
   /** The window this scope was popped out into. While it is open the page neither asks for the signal nor draws it. */
   away?: Window;
 }
@@ -179,15 +183,9 @@ function signalColor(path: string, port: string): string {
 
 // ------------------------------------------------------------------- server
 
-async function api<T>(path: string): Promise<T> {
-  const payload = await (await fetch(path)).json();
-  if (payload.error) throw new Error(payload.error);
-  return payload as T;
-}
-
 // What this page wants in each snapshot: its scopes, the plots inside blocks, and the inspected block.
 function watchNow(): Watch {
-  const probes: Probe[] = scopes.filter((s) => !s.away).map((s) => s.probe);
+  const probes: Probe[] = scopes.filter((s) => !s.away && !s.unavailable).map((s) => s.probe);
   for (const [path, hint] of inBlock) {
     if (labels.get(path)?.canvas) probes.push({ id: `blk:${path}`, path, port: hint.port, channel: 0 });
   }
@@ -421,7 +419,7 @@ function addBlock(node: LaidNode, parent: Cell) {
   }
 }
 
-async function rebuild(fit = false) {
+async function rebuild(fit = false, redraw = true) {
   const laid = await layoutModel(model.description, collapsed, blockSize, (index) => {
     const source = model.description.connections[index].source;
     return showSignalLabels ? signalLabel(source.path, source.port) : '';
@@ -443,7 +441,7 @@ async function rebuild(fit = false) {
   select(previous);
   if (fit) fitView();
   applyTrace();
-  await refresh();
+  if (redraw) await refresh();
 }
 
 function fitView() {
@@ -585,7 +583,7 @@ const pausedMark = new CellHighlight(graph, '#e8590c', 3);
 
 function renderPosition() {
   const total = position.total != null ? ` · ${position.index} of ${position.total}` : '';
-  $('ticks').textContent = `tick ${position.tick.toLocaleString('en-US')}${total}`;
+  $('ticks').textContent = `${position.label ? `${position.label} · ` : ''}tick ${position.tick.toLocaleString('en-US')}${total}`;
   const rate = position.ticks_per_s != null && position.state === 'running' ? `${Math.round(position.ticks_per_s).toLocaleString('en-US')} ticks/s` : '';
   const where = position.state === 'paused' && position.at ? `paused before ${position.at.path} · ${position.at.entry}` : position.state;
   $('status').textContent = [where, rate].filter(Boolean).join(' · ');
@@ -619,7 +617,7 @@ function applyObservation(result: Observation) {
   lastTrace = result.trace ?? [];
   applyTrace();
   for (const scope of scopes) {
-    if (scope.away) continue;
+    if (scope.away || scope.unavailable) continue;
     const meta = result.frames[scope.probe.id];
     // A port asked for while the model runs arrives with a later snapshot.
     if (!meta) continue;
@@ -883,8 +881,11 @@ function addScope(path: string, port: string, view: View) {
   const id = `s${scopeCounter++}`;
   const card = document.createElement('div');
   card.className = 'scope';
-  // The same scope as an address: it opens in a window or tab with its own subscription.
-  const url = `scope.html?${new URLSearchParams({ path, port, view })}`;
+  // The same scope as an address: it opens in a window or tab with its own subscription. The block's
+  // definition goes with it, so a window that opens after the host replaced its model rebinds by
+  // what was clicked, not by whatever it finds first.
+  const definition = definitionOf(model, path);
+  const url = `scope.html?${new URLSearchParams({ path, port, view, ...(definition ?? {}) })}`;
   card.innerHTML =
     `<div class="head"><span><code>${esc(path)}.${esc(port)}</code> · ${view}</span>` +
     `<span class="row-actions"><a class="pop" href="${esc(url)}" target="_blank" title="Open in its own window. Ctrl-click for a tab.">pop out</a>` +
@@ -894,7 +895,15 @@ function addScope(path: string, port: string, view: View) {
   $('scopes').prepend(card);
   $('scopes-empty').style.display = 'none';
   const host = card.querySelector<HTMLElement>('.scope-host')!;
-  const scope: Scope = { probe: { id, path, port, channel: 0 }, view, handle: createScope(host, { view, compact: true }), card, host, stats: card.querySelector('.stats')! };
+  const scope: Scope = {
+    probe: { id, path, port, channel: 0 },
+    view,
+    handle: createScope(host, { view, compact: true }),
+    card,
+    host,
+    stats: card.querySelector('.stats')!,
+    definition,
+  };
   scopes.push(scope);
   card.querySelector('a')!.addEventListener('click', (event) => {
     // A plain click moves the scope into a window. With a modifier the browser's own
@@ -943,21 +952,58 @@ function markPort(path: string, port: string) {
   });
 }
 
+// Configuration plots on screen. Each belongs to the attachment it was read from, so a new one
+// redraws them from its own values.
+const valueCards: { path: string; name: string; card: HTMLElement }[] = [];
+
 async function showValue(path: string, name: string) {
-  const value = await api<{ y?: number[]; re?: number[]; im?: number[]; response_db?: number[]; dtype: string; shape: number[] }>(
-    `/api/value?path=${encodeURIComponent(path)}&name=${encodeURIComponent(name)}`,
-  );
   const card = document.createElement('div');
   card.className = 'scope';
-  card.innerHTML =
-    `<div class="head"><span><code>${esc(path)}.${esc(name)}</code> · ${esc(value.dtype)} [${value.shape.join(' × ')}]</span><button aria-label="Remove">×</button></div>` +
-    `<canvas class="value" style="height:90px"></canvas>${value.response_db ? '<div class="stats">Magnitude response, dB</div><canvas class="value" style="height:90px"></canvas>' : ''}`;
   $('scopes').prepend(card);
   $('scopes-empty').style.display = 'none';
-  card.querySelector('button')!.addEventListener('click', () => card.remove());
+  const entry = { path, name, card };
+  valueCards.push(entry);
+  try {
+    await drawValue(entry);
+  } catch (error) {
+    // Nothing to plot: no empty card is left behind, and the reason is shown where errors go.
+    card.remove();
+    valueCards.splice(valueCards.indexOf(entry), 1);
+    throw error;
+  }
+}
+
+// Fill a configuration card from the attachment this page shows; drawn only if it still is.
+async function drawValue(entry: { path: string; name: string; card: HTMLElement }) {
+  const { path, name, card } = entry;
+  const head = (text: string) =>
+    `<div class="head"><span><code>${esc(path)}.${esc(name)}</code> · ${text}</span><button aria-label="Remove">×</button></div>`;
+  const wire = () =>
+    card.querySelector('button')!.addEventListener('click', () => {
+      card.remove();
+      valueCards.splice(valueCards.indexOf(entry), 1);
+    });
+  // Nothing of the previous model stays on screen while the new value is asked for.
+  card.innerHTML = head('<span class="muted">reading</span>');
+  wire();
+  const value = await client.value(path, name);
+  card.innerHTML =
+    head(`${esc(value.dtype)} [${value.shape.join(' × ')}]`) +
+    `<canvas class="value" style="height:90px"></canvas>${value.response_db ? '<div class="stats">Magnitude response, dB</div><canvas class="value" style="height:90px"></canvas>' : ''}`;
+  wire();
   const canvases = card.querySelectorAll('canvas');
   drawLines(canvases[0], value.y ? [value.y] : [value.re ?? [], value.im ?? []], 'values');
   if (value.response_db) drawLines(canvases[1], [value.response_db], '0 … fs/2');
+}
+
+// Redraw every configuration card from the new attachment's values, or say why one cannot be.
+function rebindValues() {
+  for (const entry of valueCards) {
+    drawValue(entry).catch((error) => {
+      entry.card.querySelector('.head span')!.innerHTML =
+        `<code>${esc(entry.path)}.${esc(entry.name)}</code> · <span class="muted">unavailable: ${esc(error instanceof Error ? error.message : String(error))}</span>`;
+    });
+  }
 }
 
 // -------------------------------------------------------------------- wiring
@@ -1079,32 +1125,69 @@ $<HTMLInputElement>('search').addEventListener('keydown', (event) => {
   if (query && hit) void reveal(hit);
 });
 
-const client = new Client(() => void poll());
+const client = new Client(() => void poll(), bind);
 
-async function start() {
-  model = await client.document();
+// The scope's address in a new model: the same block definition, port and channel, or unavailable.
+// Nothing from the old model is shown against the new one; zoom and markers stay only if the axes did.
+function rebindScope(scope: Scope, previous: ModelResponse | undefined) {
+  scope.meta = undefined;
+  scope.unavailable = probeProblem(model, scope.probe, scope.definition) ?? undefined;
+  if (previous && !scope.unavailable && axesOf(previous, scope.probe) !== axesOf(model, scope.probe)) {
+    scope.handle.resetZoom();
+    scope.handle.clearMarkers();
+  }
+  scope.handle.update(null, scope.unavailable ? `unavailable: ${scope.unavailable}` : 'waiting for the first snapshot');
+  scope.stats.textContent = scope.unavailable ? `unavailable: ${scope.unavailable}` : '';
+  scope.host.style.opacity = '1';
+  scope.card.classList.toggle('unavailable', !!scope.unavailable);
+}
+
+// Bind the page to a document: the first one, or the one a host replaced it with. The client
+// applies no snapshot of the new attachment until this returns.
+async function bind(next: ModelResponse) {
+  const previous = model as ModelResponse | undefined;
+  model = next;
   capabilities = new Set(model.capabilities);
   position = model.position;
   blocks = new Map(model.description.blocks.map((b) => [b.path, b]));
+  lastTrace = [];
+  lastLive = null;
+  $('error').textContent = '';
   const replay = can('execution.seek');
+  const host = can('host');
   $('title').textContent = `${blocks.get('root')!.definition.qualname}`;
-  $('subtitle').textContent = `${replay ? 'recording' : 'live'} · ${model.description.profile} · ${blocks.size} blocks`;
+  $('subtitle').textContent = `${host ? 'host-driven, read-only' : replay ? 'recording' : 'live'} · ${model.description.profile} · ${blocks.size} blocks`;
+  // A host owns its loop: the page offers only what the adapter advertised.
+  for (const id of ['run', 'step', 'reset']) $(id).hidden = !can('execution.tick');
   $('stepcall').hidden = !can('execution.call_step');
   $('tracebtn').hidden = !can('trace.toggle');
   $('record').hidden = !can('record');
   $('seek').hidden = !replay;
   if (replay) $('reset').textContent = 'Rewind';
-  for (const block of blocks.values()) {
-    // Start with the top two levels open; deeper composites open on demand.
-    if (block.children.length && block.path.split('/').length > 2) collapsed.add(block.path);
-    // Which port a display block draws comes from the document, not from this page.
-    const hint = model.facts[block.path]?.display;
-    if (hint && declaration(block.path, hint.port)) inBlock.set(block.path, hint);
-  }
-  await rebuild(true);
+  for (const scope of scopes) rebindScope(scope, previous);
+  if (previous) rebindValues();
+  for (const path of [...collapsed]) if (!blocks.get(path)?.children.length) collapsed.delete(path);
+  // Start with the top two levels open; deeper composites open on demand.
+  if (!previous) for (const block of blocks.values()) if (block.children.length && block.path.split('/').length > 2) collapsed.add(block.path);
+  // What the user chose to draw inside a block stays with the same block; which port a new block draws
+  // comes from its document, not from this page.
+  const plots = inBlockFor(model, previous, inBlock);
+  inBlock.clear();
+  for (const [path, hint] of plots) inBlock.set(path, hint);
+  if (selection?.kind === 'edge' || (selection && !blocks.has(selection.path))) selection = null;
+  await rebuild(!previous, false);
+  renderInspector();
+  renderPosition();
+}
+
+async function start() {
+  // A host may not have attached anything yet; the page waits for it and says so.
+  await client.start((reason) => {
+    $('status').textContent = `waiting: ${reason}`;
+  });
   // Exposed for the spike's own browser checks.
   const setPolling = (on: boolean) => (polling = on);
-  Object.assign(window, { spike: { graph, cellByPath, portCells, labels, scopes, client, reveal, enter, toggleCollapsed, tick, step, select, setPolling, state: () => ({ currentRoot, selection, uiCost, roundTrip, position, thumbDraws }) } });
+  Object.assign(window, { spike: { graph, cellByPath, portCells, labels, scopes, client, reveal, enter, toggleCollapsed, tick, step, select, setPolling, model: () => model, state: () => ({ currentRoot, selection, uiCost, roundTrip, position, thumbDraws }) } });
   void watch();
 }
 

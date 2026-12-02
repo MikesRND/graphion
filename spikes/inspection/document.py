@@ -4,11 +4,17 @@ describe() stays the authority for structure. Everything the user interface
 needed beyond it is added here, and ``origins`` says where each kind of fact
 came from so a reader can tell declared structure from tooling and convention.
 
+``attachment`` is an opaque id minted for each root an adapter attaches. A
+snapshot carries the same id, so a client can tell an answer about a replaced
+root from one about the root it is showing, whatever the serials say.
+
 ``endpoints`` maps every port address to the address of its terminal, as
 graphion.resolve_endpoint() reported it when the adapter attached. The
 session, the recorder and replay all read signals through it, so a forwarded
 port and its producer select the same signal with or without a live model.
 """
+
+import secrets
 
 # Version 1 added ``endpoints``, resolved by the core, in place of following connection records here.
 SCHEMA = "graphion.inspection.document/1"
@@ -46,13 +52,19 @@ def terminal(doc, text):
     return doc["endpoints"].get(text, text)
 
 
-def compose(description, endpoints, facts, capabilities, name):
+def mint():
+    """Return a new opaque attachment id."""
+    return secrets.token_hex(8)
+
+
+def compose(description, endpoints, facts, capabilities, name, attachment):
     """Assemble the document served to clients."""
     for path, entry in facts.items():
         for port, port_facts in entry["ports"].items():
             port_facts["producer"] = endpoints.get(address(path, port))
     return {
         "schema": SCHEMA,
+        "attachment": attachment,
         "model": name,
         "description": description,
         "endpoints": endpoints,

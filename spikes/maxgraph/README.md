@@ -70,15 +70,17 @@ live in [`../inspection`](../inspection/README.md).
 | --- | --- |
 | `src/layout.ts` | Description to ELK graph and back. No canvas code. |
 | `src/main.ts` | maxGraph cells, labels, overlays, inspector, scope cards, polling. |
-| `src/client.ts`, `src/wire.ts` | The page's side of the protocol: what it watches, the serial it has, and decoding of binary frames. |
+| `src/client.ts`, `src/wire.ts` | The page's side of the protocol: what it watches, its cursor (attachment and serial), rebinding when the attachment changes, refused changes and tagged values, waiting for a first attachment, and decoding of binary frames. |
 | `src/dsp.ts` | FFT of any length, Hann window, spectrum, statistics and min/max decimation, checked against NumPy. |
 | `src/scope.ts` | The interactive scope: uPlot for time, array and spectrum, a canvas for the constellation, and the marker layer. |
 | `src/hold.ts` | The autoscale rule shared by scopes and thumbnails: round limits, widen at once, narrow after a while. |
 | `src/popout.ts`, `scope.html` | A scope alone in a window, as its own client. |
-| `src/frames.ts`, `src/plots.ts` | Text and staleness for a frame; thumbnails and parameter plots. |
+| `src/frames.ts`, `src/plots.ts` | Text and freshness for a frame, and the rules for rebinding probes and in-block plots to a replaced model; thumbnails and parameter plots. |
 | `check.mjs` | Drives the page in headless Chrome with real mouse input. |
 | `scope.check.mjs`, `scope-demo.html` | The scope alone, on synthetic signals. |
 | `dsp.check.mjs` | The page's transforms against NumPy, in Node. |
+| `frames.check.mjs`, `client.check.mjs` | Freshness and rebinding, and the client's attachment cursor, refused changes and start-up against scripted replies, in Node. |
+| `sweep.check.mjs` | The page and pop-outs against the BER sweep, read-only, from before the first root to after a failed start. It starts its own servers. |
 
 `node check.mjs http://127.0.0.1:8765/ screenshots` (from this folder, server
 running) repeats the checks and writes `screenshots/`. Add `replay` when the
@@ -90,7 +92,8 @@ with its own servers.
 
 Checked in headless Chrome: 29 of 29 checks on live BER, 32 of 32 on live DDC,
 12 of 12 on a DDC recording with no model loaded, 5 of 5 on a model that
-cannot run, and 29 of 29 on the scope alone. The page's transforms pass 56 of
+cannot run, 26 of 26 on the BER sweep with pop-outs and server restarts, and
+29 of 29 on the scope alone. The page's transforms pass 56 of
 56 comparisons with NumPy.
 
 - **Ports, wires, containers**: ports are child cells; ELK supplies positions

@@ -72,6 +72,8 @@ class Snapshot:
     ``frames`` is keyed by ``(address, channel)`` and ``values`` by block path;
     ``mark`` identifies the moment, so an adapter can tell whether a snapshot
     it already made is still current, and ``made`` is when it was copied.
+    ``attachment`` names the root it was copied from, as the document does;
+    serials are ordered only within one attachment.
     """
 
     serial: int
@@ -83,6 +85,7 @@ class Snapshot:
     frames: dict
     values: dict
     _summaries: dict = field(default_factory=dict, compare=False, repr=False)
+    attachment: str = ""
 
     def live(self, path):
         """Summarize one block's copied Control and State values, on the caller's thread."""

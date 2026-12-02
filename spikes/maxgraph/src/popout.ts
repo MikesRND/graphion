@@ -4,9 +4,11 @@
 //
 // It is a client like the diagram page: its own watch list and its own polls,
 // on the execution state every window shares. It never changes that state.
+// When the host replaces its model, the window rebinds the same address on its
+// own, by the same rules as the diagram page.
 
 import { Client, type Watch } from './client';
-import { frameNote, frameText, isStale, signalFor } from './frames';
+import { axesOf, type Definition, definitionOf, frameNote, frameText, isStale, probeProblem, signalFor } from './frames';
 import { createScope } from './scope';
 import type { FrameMeta, ModelResponse, Position, Probe, View } from './types';
 
@@ -19,17 +21,44 @@ const probe: Probe = { id: 'scope', path: params.get('path') ?? '', port: params
 let view = (VIEWS.includes(params.get('view') as View) ? params.get('view') : 'time') as View;
 const watch: Watch = { probes: [probe], inspect: null };
 
-let model: ModelResponse;
+let model: ModelResponse | undefined;
 let position: Position | null = null;
 let meta: FrameMeta | undefined;
+// The block the probe was opened on, as the page that opened it saw it; a replaced model must still
+// have it at the same path. A hand-written address without one takes the first document's.
+let definition: Definition | null = params.get('qualname') ? { module: params.get('module') ?? '', qualname: params.get('qualname')! } : null;
+let unavailable: string | null = null;
 let asking = false;
-const client = new Client(() => void poll());
+const client = new Client(() => void poll(), bind);
 const handle = createScope($('host'), { view });
 
 function showStatus() {
   if (!position) return;
   const where = position.state === 'paused' && position.at ? `paused before ${position.at.path}` : position.state;
-  $('status').textContent = `tick ${position.tick.toLocaleString('en-US')} · ${where}`;
+  $('status').textContent = [position.label, `tick ${position.tick.toLocaleString('en-US')}`, where].filter(Boolean).join(' · ');
+}
+
+// Bind the probe to a document: the first one, or the one a host replaced it with.
+function bind(next: ModelResponse) {
+  const previous = model;
+  model = next;
+  position = next.position;
+  meta = undefined;
+  definition ??= definitionOf(next, probe.path);
+  unavailable = probeProblem(next, probe, definition);
+  // An unavailable probe is not asked for, so it costs the new model nothing.
+  watch.probes = unavailable ? [] : [probe];
+  if (previous && !unavailable && axesOf(previous, probe) !== axesOf(next, probe)) {
+    handle.resetZoom();
+    handle.clearMarkers();
+  }
+  handle.update(null, unavailable ? `unavailable: ${unavailable}` : 'waiting for the first snapshot');
+  $('stats').textContent = '';
+  $('host').style.opacity = '1';
+  const kind = next.capabilities.includes('host') ? 'host-driven' : next.capabilities.includes('execution.seek') ? 'recording of' : 'live';
+  $('model').textContent = `${kind} ${next.model}`;
+  $('error').textContent = unavailable ? `unavailable: ${unavailable}` : '';
+  showStatus();
 }
 
 async function poll() {
@@ -37,9 +66,10 @@ async function poll() {
   asking = true;
   try {
     const observation = await client.observe(watch);
-    if (!observation) return;
+    if (!observation || !model) return;
     position = observation.position;
     showStatus();
+    if (unavailable) return;
     meta = observation.frames[probe.id];
     // A port asked for while the model runs arrives with a later snapshot.
     if (!meta) return;
@@ -72,15 +102,16 @@ $('views').addEventListener('click', (event) => {
 });
 
 async function start() {
-  model = await client.document();
-  const known = model.facts[probe.path]?.ports[probe.port];
   $('name').textContent = `${probe.path}.${probe.port}`;
-  $('model').textContent = `${model.capabilities.includes('execution.seek') ? 'recording of' : 'live'} ${model.model}`;
   $('views').innerHTML = VIEWS.map((v) => `<button data-view="${v}">${v}</button>`).join('');
   showView();
-  if (!known) $('error').textContent = 'no such port in this model';
+  await client.start((reason) => {
+    $('status').textContent = `waiting: ${reason}`;
+  });
   // Exposed for the spike's own browser checks.
-  Object.assign(window, { popout: { handle, client, state: () => ({ position, meta, view, serial: client.serial }) } });
+  Object.assign(window, {
+    popout: { handle, client, state: () => ({ position, meta, view, unavailable, definition, serial: client.serial, attachment: client.attachment, rate: model?.facts[probe.path]?.ports[probe.port]?.rate?.hz ?? null }) },
+  });
   for (;;) {
     // A hidden tab stops asking, so its lease lapses and it costs the model nothing.
     if (!document.hidden) await poll();

@@ -87,6 +87,23 @@ class Schedule(Block):
             self.src.run()
 
 
+class Rewired(Block):
+    """Schedule's shape with the delay fed from ``alt``: ``delay.x`` shows another signal, and ``src.y`` still exists."""
+
+    def build(self):
+        """Register the children and feed the delay from ``alt``."""
+        self.src = self.child("src", Count())
+        self.alt = self.child("alt", Count())
+        self.delay = self.child("delay", FrameDelay())
+        self.connect(self.alt, "y", self.delay, "x")
+
+    def process(self):
+        """Run every child once."""
+        self.src.run()
+        self.alt.run()
+        self.delay.run()
+
+
 class Atomic(Block):
     """A process-only block: asking for its output phase is rejected before any hook runs."""
 
