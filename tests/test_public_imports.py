@@ -15,6 +15,7 @@ from graphion.profile import numpy_frame as profile
 class PublicImportTests(unittest.TestCase):
     def test_root_and_profile_export_identical_authoring_objects(self) -> None:
         self.assertEqual(set(graphion.__all__), set(profile.__all__))
+        self.assertLessEqual({"resolve_endpoint", "walk_blocks"}, set(graphion.__all__))
         for name in graphion.__all__:
             with self.subTest(name=name):
                 self.assertIs(getattr(graphion, name), getattr(profile, name))
@@ -46,6 +47,12 @@ class PublicImportTests(unittest.TestCase):
         self.assertFalse(first.flags.writeable)
         self.assertIsInstance(model.delay, profile.Block)
         self.assertEqual(model.describe()["profile"], "python.numpy.frame")
+        self.assertEqual(
+            [path for path, _ in profile.walk_blocks(model)],
+            ["root", "root/gain", "root/delay"],
+        )
+        self.assertEqual(graphion.resolve_endpoint(model, model.delay, "x"), (model.gain, "y"))
+        self.assertEqual(profile.resolve_endpoint(model, model, "y"), (model.delay, "y"))
         model.reset()
         np.testing.assert_array_equal(model.run(), np.zeros_like(source))
 
@@ -67,7 +74,7 @@ class PublicImportTests(unittest.TestCase):
                     code = (
                         "\n".join(imports)
                         + """
-from graphion import Block, Ctx
+from graphion import Block, Ctx, resolve_endpoint, walk_blocks
 from graphion.profile import numpy_frame
 from graphion.dsp.blocks import Gain
 import numpy as np
@@ -77,6 +84,9 @@ gain.setup(Ctx(rate=1, n=2, channels=1))
 gain.x = np.ones((1, 2))
 np.testing.assert_array_equal(cProfile.Profile().runcall(gain.run), [[2.0, 2.0]])
 assert gain.describe()["profile"] == "python.numpy.frame"
+assert list(walk_blocks(gain)) == [("root", gain)]
+assert resolve_endpoint(gain, gain, "x") == (gain, "x")
+assert walk_blocks is numpy_frame.walk_blocks and resolve_endpoint is numpy_frame.resolve_endpoint
 """
                     )
                     result = subprocess.run(

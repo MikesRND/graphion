@@ -9,6 +9,7 @@ import numpy as np
 
 from . import _dimensions
 from ._declarations import MISSING, Axis, C, N, Sample, is_array_annotation
+from .block import walk_blocks
 
 _NUMPY_SCALAR_TYPES = tuple(set(np.sctypeDict.values()))
 
@@ -198,15 +199,10 @@ def _declaration(block, field):
 
 def describe(block):
     """Describe the selected subtree without block hooks or axis evaluation."""
-    nodes = []
-
-    def visit(node, path):
-        nodes.append((node, path))
-        for name, child in node._children.items():
-            visit(child, path + "/" + name.replace("~", "~0").replace("/", "~1"))
-
-    visit(block, "root")
-    paths = {id(node): path for node, path in nodes}
+    # Block records and connection endpoints use the public walker's paths, so
+    # a tool can key walk_blocks() results by the same paths as this snapshot.
+    nodes = tuple(walk_blocks(block))
+    paths = {id(node): path for path, node in nodes}
     complete = block._tree.built
     ready = block._tree.ready
     result = {
@@ -223,7 +219,7 @@ def describe(block):
 
     if not complete:
         unresolved("root", None, "topology", "Lifecycle root build has not succeeded.")
-    for node, path in nodes:
+    for path, node in nodes:
         declarations = [_declaration(node, field) for field in node.schema.values()]
         cls = type(node)
         result["blocks"].append(

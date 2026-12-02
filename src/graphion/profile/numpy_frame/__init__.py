@@ -16,7 +16,7 @@ from graphion.errors import (
 
 from ._declarations import MISSING, Array, Axis, C, Control, In, N, Out, Param, Sample, State
 from ._dependencies import needs_inputs
-from .block import Block
+from .block import Block, resolve_endpoint, walk_blocks
 from .context import Ctx
 from .spec import PortSpec
 
@@ -47,4 +47,6 @@ __all__ = [
     "UnavailablePortError",
     "WiringError",
     "needs_inputs",
+    "resolve_endpoint",
+    "walk_blocks",
 ]

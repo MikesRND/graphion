@@ -29,6 +29,8 @@ from .profile.numpy_frame import (
     UnavailablePortError,
     WiringError,
     needs_inputs,
+    resolve_endpoint,
+    walk_blocks,
 )
 
 __all__ = [
@@ -58,4 +60,6 @@ __all__ = [
     "UnavailablePortError",
     "WiringError",
     "needs_inputs",
+    "resolve_endpoint",
+    "walk_blocks",
 ]
