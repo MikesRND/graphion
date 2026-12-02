@@ -91,10 +91,10 @@ runs everything. All passed on the last run.
 | --- | --- |
 | Layer checks in Python: two example models, the unbound model, awkward values | 63 of 63 |
 | The page's transforms against NumPy, in Node | 56 of 56 |
-| The scope component alone, in headless Chrome | 23 of 23 |
-| The page against live BER | 25 of 25 |
-| The page against live DDC | 28 of 28 |
-| The page against a DDC recording, no model | 11 of 11 |
+| The scope component alone, in headless Chrome | 29 of 29 |
+| The page against live BER | 29 of 29 |
+| The page against live DDC | 32 of 32 |
+| The page against a DDC recording, no model | 12 of 12 |
 | The page against a model with an unbound input | 5 of 5 |
 
 - **Call tracing is switchable.** Off removes the instrumentation; on gives
@@ -197,6 +197,11 @@ What the table shows:
   things slower, not faster; see the hand-over cost above.
 - **`cProfile` cannot run in a process with a live adapter**: the adapter holds
   `sys.monitoring`'s profiler slot.
+- **Timing a check with the wall clock** gave rates up to 2.7 times too high,
+  now and then: a model "faster than bare", a scope drawing 72 times a second.
+  On the machine used (WSL2) the wall clock is stepped back about a second
+  every half minute. The browser checks now time everything with a clock that
+  only moves forward; the bench and the adapter already did.
 - **Push** was not needed and not built. A held request already delivers a
   snapshot as soon as it is published.
 - **Not built:** a browser-side ring buffer for history longer than one

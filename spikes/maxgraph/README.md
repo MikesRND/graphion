@@ -45,12 +45,18 @@ live in [`../inspection`](../inspection/README.md).
   cursor, Shift-drag or middle-drag to pan, double-click to reset, click to
   place a marker (two at most; the readout shows their difference). **Peak**
   moves the marker to the largest value in view, and **Auto** switches
-  vertical autoscale. None of this talks to the server.
-- **pop out** on a scope opens it in its own window; Ctrl-click opens a tab.
-  The address names the port and view, so it can be bookmarked or opened by
-  hand: `scope.html?path=root/dut&port=y0&view=spectrum`.
-- `in block` draws the port inside the block as a thumbnail. Click the
-  thumbnail to open its scope.
+  autoscale. None of this talks to the server.
+- With **Auto** on, the range holds still under noise: it widens at once when
+  data passes it and narrows after the data has stayed smaller for two to
+  four seconds. Reset zoom or a double-click fits it afresh.
+- **pop out** on a scope moves it into its own window: the card in the page
+  becomes a one-line placeholder, and the scope returns, with its zoom and
+  markers, when the window closes or on **bring back**. Ctrl-click opens a tab
+  instead and leaves the scope in the page as well. The address names the port
+  and view, so it can be bookmarked or opened by hand:
+  `scope.html?path=root/dut&port=y0&view=spectrum`.
+- `in block` draws the port inside the block as a thumbnail, redrawn about
+  five times a second. Click the thumbnail to open its scope.
 - Open the page in two windows: a step or a run in one shows in the other.
 - `plot` beside an array parameter fetches it on demand (try FIR taps).
 - Edit a Control value in the inspector; it is assigned between iterations.
@@ -67,6 +73,7 @@ live in [`../inspection`](../inspection/README.md).
 | `src/client.ts`, `src/wire.ts` | The page's side of the protocol: what it watches, the serial it has, and decoding of binary frames. |
 | `src/dsp.ts` | FFT of any length, Hann window, spectrum, statistics and min/max decimation, checked against NumPy. |
 | `src/scope.ts` | The interactive scope: uPlot for time, array and spectrum, a canvas for the constellation, and the marker layer. |
+| `src/hold.ts` | The autoscale rule shared by scopes and thumbnails: round limits, widen at once, narrow after a while. |
 | `src/popout.ts`, `scope.html` | A scope alone in a window, as its own client. |
 | `src/frames.ts`, `src/plots.ts` | Text and staleness for a frame; thumbnails and parameter plots. |
 | `check.mjs` | Drives the page in headless Chrome with real mouse input. |
@@ -81,9 +88,9 @@ with its own servers.
 
 ## Results
 
-Checked in headless Chrome: 25 of 25 checks on live BER, 28 of 28 on live DDC,
-11 of 11 on a DDC recording with no model loaded, 5 of 5 on a model that
-cannot run, and 23 of 23 on the scope alone. The page's transforms pass 56 of
+Checked in headless Chrome: 29 of 29 checks on live BER, 32 of 32 on live DDC,
+12 of 12 on a DDC recording with no model loaded, 5 of 5 on a model that
+cannot run, and 29 of 29 on the scope alone. The page's transforms pass 56 of
 56 comparisons with NumPy.
 
 - **Ports, wires, containers**: ports are child cells; ELK supplies positions
@@ -112,6 +119,23 @@ cannot run, and 23 of 23 on the scope alone. The page's transforms pass 56 of
   peak search, the only requests the page sends are its unchanged idle poll.
 - **A popped-out scope is another client.** It shows the same tick as the main
   page, follows a step or a seek made there, and works on a recording.
+- **Popping out moves the scope.** Before, a signal shown in a block, in the
+  side panel and in a window was fetched twice and drawn three times. Now the
+  page stops asking for a popped-out signal and stops drawing it. The page
+  cannot follow a tab opened with Ctrl-click, so that still copies.
+- **Thumbnails keep their own pace.** A plot inside a block redraws 5 times a
+  second while a scope beside it keeps 27 to 30. A page showing only
+  thumbnails also polls at that pace: 4.7 requests a second in the check
+  instead of about 30. A thumbnail's frames still arrive at the scope's rate
+  when a scope is open in the same page; the request has no per-probe rate.
+- **Automatic ranges hold still.** Fitting the range to every frame made the
+  axes follow that frame's outermost noise sample, and the picture shook at
+  the update rate. The range now sits on round values, widens at once and
+  narrows at most once every two seconds, only when the data has stayed
+  clearly smaller. The constellation is centred on the origin, so a signal
+  with a large offset sits off-centre until the user pans. In the check the
+  axes are identical across 20 noisy frames, in both a constellation and a
+  time view.
 - **Update cost** of one scope, transform and draw together, median in
   headless Chrome: 0.4 ms for a 4096-point spectrum, 0.5 ms for 4096 complex
   points in time, 0.3 ms for a 1024-point constellation.

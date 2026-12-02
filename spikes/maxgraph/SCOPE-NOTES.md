@@ -21,6 +21,11 @@ I read these facts in `node_modules/uplot/dist/uPlot.esm.js` and `uPlot.d.ts`.
   free. `scale.auto` may be a function that uPlot reads on every rescale, so the
   Auto toggle is `auto: () => autoscale` with no rebuild. With auto false, y is
   left exactly where it is when x changes.
+- The y scale's `range` function is called with the visible data's minimum and
+  maximum, but not with the reason. It cannot tell a new frame from a zoom, and
+  refitting to every frame makes the axis shake. The scope sets a flag around
+  its own data update: inside it the range is held (`hold.ts`), and any other
+  call (a zoom, pan, reset or the Auto toggle) starts the range afresh.
 - `setScale` silently ignores spans below 1e-16 (with more than one point) and
   swaps min and max if they are reversed. The scope clamps zoom to at least two
   sample spacings.

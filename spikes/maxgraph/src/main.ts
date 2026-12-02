@@ -50,15 +50,20 @@ interface BlockLabel {
   time: HTMLElement;
   bar: HTMLElement;
   canvas: HTMLCanvasElement | null;
+  /** When the thumbnail was last drawn, by performance.now(). */
+  drawn: number;
 }
 
 interface Scope {
   probe: Probe;
   view: View;
   handle: ScopeHandle;
+  card: HTMLElement;
   host: HTMLElement;
   stats: HTMLElement;
   meta?: FrameMeta;
+  /** The window this scope was popped out into. While it is open the page neither asks for the signal nor draws it. */
+  away?: Window;
 }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -87,6 +92,13 @@ let running = false;
 let playing = false;
 let showSignalLabels = true;
 let scopeCounter = 0;
+let thumbDraws = 0;
+
+// A scope is watched at the display rate. A picture inside a block is a preview a
+// hundred pixels high, and five a second is plenty for one.
+const SCOPE_MS = 33;
+const THUMB_MS = 200;
+const IDLE_MS = 150;
 
 // ---------------------------------------------------------------- formatting
 
@@ -175,7 +187,7 @@ async function api<T>(path: string): Promise<T> {
 
 // What this page wants in each snapshot: its scopes, the plots inside blocks, and the inspected block.
 function watchNow(): Watch {
-  const probes: Probe[] = scopes.map((s) => s.probe);
+  const probes: Probe[] = scopes.filter((s) => !s.away).map((s) => s.probe);
   for (const [path, hint] of inBlock) {
     if (labels.get(path)?.canvas) probes.push({ id: `blk:${path}`, path, port: hint.port, channel: 0 });
   }
@@ -291,13 +303,14 @@ function makeLabel(block: BlockRecord, composite: boolean): BlockLabel {
     let pressed: { x: number; y: number } | null = null;
     canvas.addEventListener('pointerdown', (event) => (pressed = { x: event.clientX, y: event.clientY }));
     canvas.addEventListener('click', (event) => {
-      const still = pressed && Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) < 4;
-      if (still && !scopes.some((s) => s.probe.path === block.path && s.probe.port === hint.port && s.view === hint.view)) {
-        addScope(block.path, hint.port, hint.view);
-      }
+      if (!pressed || Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) >= 4) return;
+      const open = scopes.find((s) => s.probe.path === block.path && s.probe.port === hint.port && s.view === hint.view);
+      if (!open) addScope(block.path, hint.port, hint.view);
+      else if (open.away) open.away.focus();
+      else open.card.scrollIntoView({ block: 'nearest' });
     });
   }
-  return { root, time: root.querySelector('.blk-time')!, bar: root.querySelector('.blk-bar')!, canvas };
+  return { root, time: root.querySelector('.blk-time')!, bar: root.querySelector('.blk-bar')!, canvas, drawn: 0 };
 }
 
 const LEAF: CellStyle = {
@@ -602,6 +615,7 @@ function applyObservation(result: Observation) {
   lastTrace = result.trace ?? [];
   applyTrace();
   for (const scope of scopes) {
+    if (scope.away) continue;
     const meta = result.frames[scope.probe.id];
     // A port asked for while the model runs arrives with a later snapshot.
     if (!meta) continue;
@@ -611,11 +625,19 @@ function applyObservation(result: Observation) {
     scope.stats.textContent = frameText(meta, signal, position);
     scope.host.style.opacity = isStale(meta, position) ? '0.45' : '1';
   }
+  const now = performance.now();
   for (const [path, hint] of inBlock) {
     const id = `blk:${path}`;
     const meta = result.frames[id];
-    const canvas = labels.get(path)?.canvas;
-    if (!meta || !canvas) continue;
+    const label = labels.get(path);
+    const canvas = label?.canvas;
+    if (!label || !meta || !canvas) continue;
+    // Thumbnails keep their own slower pace when frames arrive at a scope's rate.
+    // A model that is not running is always drawn: that frame is the one that stays on screen.
+    // The margin lets a frame that arrives a little early for its slot be drawn, not skipped.
+    if (position.state === 'running' && now - label.drawn < THUMB_MS - SCOPE_MS / 2) continue;
+    label.drawn = now;
+    thumbDraws++;
     const signal = signalFor(result, { id, path, port: hint.port, channel: 0 }, model);
     drawThumb(canvas, signal, hint.view, frameNote(meta));
     canvas.style.opacity = isStale(meta, position) ? '0.35' : '1';
@@ -676,13 +698,15 @@ function showRunning(value: boolean) {
   $('run').classList.toggle('on', running);
 }
 
-// The page watches at the display rate while the model runs and slowly otherwise,
-// which is how it learns of a step taken in another window.
+// The page watches a running model at the rate of the fastest thing it shows, and
+// slowly otherwise, which is how it learns of a step taken in another window.
 async function watch() {
   for (;;) {
+    for (const scope of scopes) if (scope.away?.closed) bringBack(scope);
     // A hidden tab stops asking, so its probes lapse and cost the model nothing.
     if (!document.hidden) await poll();
-    await pause(position.state === 'running' ? 33 : 150);
+    const showing = scopes.some((s) => !s.away);
+    await pause(position.state !== 'running' ? IDLE_MS : showing ? SCOPE_MS : THUMB_MS);
   }
 }
 
@@ -861,25 +885,47 @@ function addScope(path: string, port: string, view: View) {
     `<div class="head"><span><code>${esc(path)}.${esc(port)}</code> · ${view}</span>` +
     `<span class="row-actions"><a class="pop" href="${esc(url)}" target="_blank" title="Open in its own window. Ctrl-click for a tab.">pop out</a>` +
     `<button aria-label="Remove scope">×</button></span></div>` +
-    `<div class="scope-host"></div><div class="stats"></div>`;
+    `<div class="scope-host"></div><div class="stats"></div>` +
+    `<div class="away-note">shown in its own window <button class="back">bring back</button></div>`;
   $('scopes').prepend(card);
   $('scopes-empty').style.display = 'none';
   const host = card.querySelector<HTMLElement>('.scope-host')!;
-  const scope: Scope = { probe: { id, path, port, channel: 0 }, view, handle: createScope(host, { view, compact: true }), host, stats: card.querySelector('.stats')! };
+  const scope: Scope = { probe: { id, path, port, channel: 0 }, view, handle: createScope(host, { view, compact: true }), card, host, stats: card.querySelector('.stats')! };
   scopes.push(scope);
   card.querySelector('a')!.addEventListener('click', (event) => {
-    // A plain click opens a window; with a modifier the browser's own handling opens a tab.
+    // A plain click moves the scope into a window. With a modifier the browser's own
+    // handling opens a tab, which the page cannot follow, so the scope stays here too.
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return;
     event.preventDefault();
-    window.open(url, `scope-${id}`, 'popup,width=780,height=520');
+    const opened = window.open(url, `scope-${id}`, 'popup,width=780,height=520');
+    if (!opened) {
+      $('error').textContent = 'The browser blocked the pop-out window.';
+      return;
+    }
+    // One picture of a signal is enough: the window has it now, and this card waits for it to close.
+    scope.away = opened;
+    card.classList.add('away');
+    void refresh();
   });
-  card.querySelector('button')!.addEventListener('click', () => {
+  card.querySelector('.back')!.addEventListener('click', () => bringBack(scope));
+  card.querySelector('[aria-label="Remove scope"]')!.addEventListener('click', () => {
+    scope.away?.close();
     scopes.splice(scopes.indexOf(scope), 1);
     scope.handle.destroy();
     card.remove();
     markPort(path, port);
   });
   markPort(path, port);
+  void refresh();
+}
+
+// A popped-out scope returns when its window closes or the user asks for it. It was
+// only set aside, so it comes back with the zoom and markers it had.
+function bringBack(scope: Scope) {
+  if (!scope.away) return;
+  scope.away.close();
+  scope.away = undefined;
+  scope.card.classList.remove('away');
   void refresh();
 }
 
@@ -1054,7 +1100,7 @@ async function start() {
   await rebuild(true);
   // Exposed for the spike's own browser checks.
   const setPolling = (on: boolean) => (polling = on);
-  Object.assign(window, { spike: { graph, cellByPath, portCells, labels, scopes, client, reveal, enter, toggleCollapsed, tick, step, select, setPolling, state: () => ({ currentRoot, selection, uiCost, roundTrip, position }) } });
+  Object.assign(window, { spike: { graph, cellByPath, portCells, labels, scopes, client, reveal, enter, toggleCollapsed, tick, step, select, setPolling, state: () => ({ currentRoot, selection, uiCost, roundTrip, position, thumbDraws }) } });
   void watch();
 }
 

@@ -46,6 +46,10 @@
   .scope canvas.value { width: 100%; height: 140px; display: block; }
   .scope-host { height: 250px; }
   .scope .pop { font-size: 11px; margin-right: 6px; }
+  .scope .away-note { display: none; font-size: 11px; color: var(--muted); }
+  .scope.away .away-note { display: block; }
+  .scope.away .scope-host, .scope.away .stats, .scope.away .pop { display: none; }
+  .scope .back { font-size: 11px; padding: 0 6px; margin-left: 4px; }
   .blk-plot { cursor: zoom-in; }
   .scope .stats { font-size: 11px; color: var(--muted); margin-top: 3px; }
   input.ctl { width: 110px; border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; }

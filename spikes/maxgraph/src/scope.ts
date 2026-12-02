@@ -14,6 +14,7 @@
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
 import { spectrum, type Signal } from './dsp';
+import { makeHold } from './hold';
 
 export type ScopeView = 'time' | 'array' | 'spectrum' | 'constellation';
 export interface Marker { id: number; index: number; x: number; y: number; series: number }
@@ -167,16 +168,6 @@ function upperBound(xs: Float64Array, v: number): number {
   return lo - 1;
 }
 
-function padRange(lo: number | null, hi: number | null): uPlot.Range.MinMax {
-  if (lo == null || hi == null || !Number.isFinite(lo) || !Number.isFinite(hi)) return [-1, 1];
-  if (lo === hi) {
-    const d = Math.abs(lo) * 0.1 || 1;
-    return [lo - d, hi + d];
-  }
-  const pad = (hi - lo) * 0.06;
-  return [lo - pad, hi + pad];
-}
-
 interface ConsView { cx: number; cy: number; half: number } // half: axis units across half the shorter canvas side
 
 export function createScope(host: HTMLElement, options: { view: ScopeView; compact?: boolean }): ScopeHandle {
@@ -198,7 +189,7 @@ export function createScope(host: HTMLElement, options: { view: ScopeView; compa
     b.addEventListener('click', act);
     return b;
   };
-  const autoBtn = button('Auto', 'Fit y to the visible data on every update', () => handle.setAutoscale(!autoscale));
+  const autoBtn = button('Auto', 'Keep the range fitted to the visible data: it widens at once and narrows after the data has stayed smaller for a few seconds', () => handle.setAutoscale(!autoscale));
   const peakBtn = button('Peak', 'Put the active marker on the maximum inside the visible range', () => handle.peakSearch());
   const clearBtn = button('Clear', 'Remove the markers', () => handle.clearMarkers());
   const resetBtn = button('Reset zoom', 'Show the whole signal (double-click does the same)', () => handle.resetZoom());
@@ -214,6 +205,11 @@ export function createScope(host: HTMLElement, options: { view: ScopeView; compa
   let updates = 0;
   let lastUpdateMs = 0;
   let autoscale = true;
+  // The automatic ranges are held, not refitted per frame (see hold.ts). New data
+  // of the same signal keeps a hold; anything the user does to the view resets it.
+  const yHold = makeHold();
+  const consHold = makeHold();
+  let feeding = false; // true while renderSeries hands uPlot the next frame
 
   // What the uPlot views draw: x, then one or two y series. ys[0] is what markers
   // and peak search read. Arrays come straight from the signal or spectrum().
@@ -359,8 +355,16 @@ export function createScope(host: HTMLElement, options: { view: ScopeView; compa
       scales: {
         x: { time: false },
         // auto() is read on every rescale, so the Auto toggle needs no rebuild. With it
-        // off, uPlot leaves y alone even when x changes.
-        y: { auto: () => autoscale, range: (_u, lo, hi) => padRange(lo, hi) },
+        // off, uPlot leaves y alone even when x changes. uPlot asks for the range with
+        // the extent of the visible data; outside a data update that means the user
+        // changed what is visible, and the range is fitted afresh.
+        y: {
+          auto: () => autoscale,
+          range: (_u, lo, hi) => {
+            if (!feeding) yHold.reset();
+            return yHold.fit(lo ?? NaN, hi ?? NaN);
+          },
+        },
       },
       axes: [xAxis, yAxis],
       series,
@@ -421,7 +425,7 @@ export function createScope(host: HTMLElement, options: { view: ScopeView; compa
       beforeClick = markers.map((m) => ({ ...m }));
       handle.addMarker(u.posToVal(e.clientX - over.getBoundingClientRect().left, 'x'));
     });
-    // uPlot's own dblclick handler resets x to the full data range.
+    // uPlot's own dblclick handler resets x to the full data range, which also fits y afresh.
     listen(over, 'dblclick', () => {
       if (beforeClick) markers = beforeClick;
       beforeClick = null;
@@ -497,6 +501,14 @@ export function createScope(host: HTMLElement, options: { view: ScopeView; compa
     g.restore();
   }
 
+  // Show mn..mx and fit y afresh to what is visible there. uPlot ranges every auto
+  // scale again whenever x is set explicitly, even to the range it already has, and
+  // outside a data update the y range starts from nothing.
+  function refit(mn: number, mx: number) {
+    const plotU = u;
+    if (plotU) plotU.batch(() => plotU.setScale('x', { min: mn, max: mx }));
+  }
+
   // Draw synchronously: uPlot otherwise defers its commit to a microtask.
   function redrawNow() {
     if (u) u.batch(() => {});
@@ -556,34 +568,34 @@ export function createScope(host: HTMLElement, options: { view: ScopeView; compa
       // setData(..., true) would re-range x to the full data and drop the user's
       // zoom; with false it only swaps data, and setting x explicitly re-ranges
       // the auto y scale over the visible indices.
-      plotU.batch(() => {
-        plotU.setData([xs, ...ys] as uPlot.AlignedData, false);
-        plotU.setScale('x', { min: mn, max: mx });
-      });
+      // batch() commits before it returns, so the y range is asked for inside it.
+      feeding = true;
+      try {
+        plotU.batch(() => {
+          plotU.setData([xs, ...ys] as uPlot.AlignedData, false);
+          plotU.setScale('x', { min: mn, max: mx });
+        });
+      } finally {
+        feeding = false;
+      }
     }
   }
 
   // ---- constellation (plain canvas) -------------------------------------
 
+  // The automatic view is centred on the origin, where a constellation is centred
+  // by nature, so only its size depends on the data, and that size is held.
   function fitCons(re: Float64Array, im: Float64Array): ConsView {
-    let x0 = Infinity;
-    let x1 = -Infinity;
-    let y0 = Infinity;
-    let y1 = -Infinity;
+    let reach = 0;
     for (let i = 0; i < re.length; i++) {
-      const x = re[i];
-      const y = im[i];
+      const x = Math.abs(re[i]);
+      const y = Math.abs(im[i]);
       if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-      if (x < x0) x0 = x;
-      if (x > x1) x1 = x;
-      if (y < y0) y0 = y;
-      if (y > y1) y1 = y;
+      if (x > reach) reach = x;
+      if (y > reach) reach = y;
     }
-    if (!(x1 >= x0)) return { cx: 0, cy: 0, half: 1 };
-    const cx = (x0 + x1) / 2;
-    const cy = (y0 + y1) / 2;
-    const half = (Math.max(x1 - x0, y1 - y0) / 2) * 1.12 || Math.max(Math.abs(cx), Math.abs(cy)) * 0.1 || 1;
-    return { cx, cy, half };
+    if (!(reach > 0)) return { cx: 0, cy: 0, half: 1 };
+    return { cx: 0, cy: 0, half: consHold.fit(-reach, reach)[1] };
   }
 
   const consView = (): ConsView => consUser ?? consFit ?? { cx: 0, cy: 0, half: 1 };
@@ -707,7 +719,10 @@ export function createScope(host: HTMLElement, options: { view: ScopeView; compa
       showMessage('constellation needs complex samples');
       return;
     }
-    if (s.real.length !== shownLen || s.rate !== shownRate) consUser = null;
+    if (s.real.length !== shownLen || s.rate !== shownRate) {
+      consUser = null;
+      consHold.reset();
+    }
     shownLen = s.real.length;
     shownRate = s.rate;
     if (!canvas) buildCanvas();
@@ -810,6 +825,7 @@ export function createScope(host: HTMLElement, options: { view: ScopeView; compa
       userX = null;
       markers = [];
       consFit = consUser = null;
+      consHold.reset();
       render();
     },
 
@@ -872,11 +888,11 @@ export function createScope(host: HTMLElement, options: { view: ScopeView; compa
 
     resetZoom() {
       if (u) {
-        const plotU = u;
         const [mn, mx] = fullX();
-        plotU.batch(() => plotU.setScale('x', { min: mn, max: mx }));
+        refit(mn, mx);
       } else if (canvas) {
         consUser = null;
+        consHold.reset();
         if (signal?.imag) consFit = fitCons(signal.real, signal.imag);
         drawCons();
       }
@@ -886,11 +902,11 @@ export function createScope(host: HTMLElement, options: { view: ScopeView; compa
     setAutoscale(on) {
       autoscale = on;
       if (on && u) {
-        // Re-applying x re-ranges y now that its auto() returns true.
-        const plotU = u;
+        // y is ranged again now that its auto() returns true.
         const [mn, mx] = userX ?? fullX();
-        plotU.batch(() => plotU.setScale('x', { min: mn, max: mx }));
+        refit(mn, mx);
       } else if (on && canvas && signal?.imag) {
+        consHold.reset();
         consFit = fitCons(signal.real, signal.imag);
         drawCons();
       }

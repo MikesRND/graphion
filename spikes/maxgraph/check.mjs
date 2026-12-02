@@ -68,9 +68,12 @@ const popout = async (opened) => {
   return pop;
 };
 // Poll until a condition on a page holds, so a check does not depend on one fixed delay.
+// Every duration here is taken from performance.now(): it only moves forward, while the
+// wall clock can be stepped back mid-measurement (WSL2 does so every half minute), which
+// once made a rate read 2.7 times too high.
 const until = async (condition, ms = 2000) => {
-  const deadline = Date.now() + ms;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + ms;
+  while (performance.now() < deadline) {
     if (await condition()) return true;
     await settle(50);
   }
@@ -146,7 +149,15 @@ if (mode === 'replay') {
   s = await state();
   report('seeking in the main page moves the popped-out scope', followed && ps.meta.stamp.tick === s.position.tick, `tick ${ps.meta.stamp.tick}`);
   await pop.screenshot({ path: `${outDir}/${model}-replay-popout.png` });
-  await pop.close();
+  // Popping out moved the scope; its card offers to bring it back, which also closes the window.
+  const wasAway = await page.evaluate(() => !!window.spike.scopes.at(-1).away);
+  await page.click('#scopes .scope .back');
+  const back = await until(async () => pop.isClosed() && (await page.evaluate(() => !window.spike.scopes.at(-1).away)));
+  await page.click('#step');
+  await settle();
+  sc = await scope();
+  s = await state();
+  report('"bring back" closes the window and the scope draws in the page again', wasAway && back && sc.meta.stamp.tick === s.position.tick, `tick ${sc.meta.stamp.tick}`);
   await shot(`${model}-replay`);
 } else {
   // Start from a known state; an earlier run may have left tracing on.
@@ -258,16 +269,37 @@ if (mode === 'replay') {
   let ps = await scope(pop, 'popout');
   let position = await pop.evaluate(() => window.popout.state().position);
   report('a popped-out scope shows the same tick and frame as the main page', position.tick === s.position.tick && ps.meta.stamp.tick === sc.meta.stamp.tick && ps.state.points === sc.state.points, `tick ${position.tick}, ${ps.state.points} points`);
+  // Popping out moves the scope: the page keeps a placeholder and no longer asks for the signal.
+  const asked = [];
+  const noteAsk = (request) => {
+    if (new URL(request.url()).pathname === '/api/observe') asked.push(JSON.parse(request.postData()).probes.map((probe) => probe.id));
+  };
+  page.on('request', noteAsk);
+  await settle(500);
+  page.off('request', noteAsk);
+  const card = await page.evaluate(() => {
+    const scope = window.spike.scopes.at(-1);
+    return { away: !!scope.away, note: scope.card.querySelector('.away-note').offsetHeight > 0, plot: scope.host.offsetHeight };
+  });
+  report('popping a scope out moves it: the page shows a placeholder and stops asking for the signal', card.away && card.note && card.plot === 0 && asked.length > 0 && asked.every((ids) => !ids.includes(sc.probe.id)), `${asked.length} polls without ${sc.probe.id}`);
+  await shot(`${model}-away`);
   await page.click('#step');
   const stepped = await until(async () => (await pop.evaluate(() => window.popout.state().position.tick)) === s.position.tick + 1);
   report('a step in the main page reaches the popped-out scope', stepped);
   ps = await scope(pop, 'popout');
+  const counts = () => page.evaluate(() => ({ asks: window.spike.client.sent['/api/observe'], draws: window.spike.scopes.at(-1).handle.state().updates, at: performance.now() }));
   await page.click('#run');
+  await settle(300);
+  const c0 = await counts();
   await settle(1500);
+  const c1 = await counts();
   const live = await scope(pop, 'popout');
   position = await pop.evaluate(() => window.popout.state().position);
   const mainTick = (await state()).position.tick;
-  report('both windows follow a running model', position.state === 'running' && live.state.updates - ps.state.updates >= 10 && Math.abs(position.tick - mainTick) < 400, `${live.state.updates - ps.state.updates} updates in the pop-out; ticks ${position.tick} and ${mainTick}`);
+  // The page is on the thumbnail pace now, so its tick can be a fifth of a second older than the pop-out's.
+  report('both windows follow a running model', position.state === 'running' && live.state.updates - ps.state.updates >= 10 && Math.abs(position.tick - mainTick) < 1200, `${live.state.updates - ps.state.updates} updates in the pop-out; ticks ${position.tick} and ${mainTick}`);
+  const askRate = ((c1.asks - c0.asks) * 1000) / (c1.at - c0.at);
+  report('with its scope away the page asks at the thumbnail pace and draws no scope', askRate >= 2 && askRate <= 6.5 && c1.draws === c0.draws, `${askRate.toFixed(1)} polls a second, ${c1.draws - c0.draws} scope draws`);
   await page.click('#run');
   const settled = await until(async () => {
     const [a, b] = [(await state()).position, await pop.evaluate(() => window.popout.state().position)];
@@ -276,6 +308,13 @@ if (mode === 'replay') {
   report('both windows stop on the same tick', settled);
   await pop.screenshot({ path: `${outDir}/${model}-popout.png` });
   await pop.close();
+  // Closing the window brings the scope back as it was left.
+  const returned = await until(async () => page.evaluate(() => !window.spike.scopes.at(-1).away));
+  await page.click('#step');
+  await settle();
+  const home = await scope();
+  s = await state();
+  report('closing the pop-out brings the scope back with its zoom', returned && home.meta.stamp.tick === s.position.tick && home.state.x[0] === zoomed[0] && home.state.x[1] === zoomed[1] && home.box.height > 100, `tick ${home.meta.stamp.tick}, x ${home.state.x.map((v) => v.toPrecision(4)).join(' … ')}`);
 
   // The picture inside a block is a thumbnail; clicking it opens the interactive scope.
   const thumb = await page.evaluate(() => {
@@ -321,9 +360,21 @@ if (mode === 'replay') {
     await settle(400);
     // Both ends of the speed measurement are read while the model runs, so neither
     // includes the time a start or a stop takes to arrive.
-    const first = { tick: (await state()).position.tick, at: Date.now() };
+    const pace = () =>
+      page.evaluate(() => ({
+        thumbs: [...window.spike.labels.values()].filter((label) => label.canvas).length,
+        thumbDraws: window.spike.state().thumbDraws,
+        scopeDraws: window.spike.scopes.at(-1).handle.state().updates,
+      }));
+    const first = { tick: (await state()).position.tick, at: performance.now(), ...(await pace()) };
     await settle(2100);
-    const last = { tick: (await state()).position.tick, at: Date.now() };
+    const last = { tick: (await state()).position.tick, at: performance.now(), ...(await pace()) };
+    if (!tracing && first.thumbs) {
+      const seconds = (last.at - first.at) / 1000;
+      const thumbRate = (last.thumbDraws - first.thumbDraws) / first.thumbs / seconds;
+      const scopeRate = (last.scopeDraws - first.scopeDraws) / seconds;
+      report('a plot inside a block redraws about five times a second while scopes keep the display rate', thumbRate >= 2 && thumbRate <= 6.5 && scopeRate >= 15, `${thumbRate.toFixed(1)} and ${scopeRate.toFixed(1)} a second`);
+    }
     const rateText = await text('#status');
     await page.click('#run');
     await settle(400);

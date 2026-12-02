@@ -157,6 +157,8 @@ await settle(100);
 {
   await show(0);
   await feed(0, tone({ amp: 1 }));
+  // The range is held across frames, so start it from this one.
+  await call(0, 'resetZoom');
   const y1 = (await S(0)).y;
   await feed(0, tone({ amp: 3 }));
   const y3 = (await S(0)).y;
@@ -316,6 +318,89 @@ const toneFreq = 341 * BIN; // on a bin: 3996.09375 Hz
     return m.hidden ? '' : m.textContent;
   });
   report('constellation: a real-only signal shows a message', msgText.length > 0, msgText);
+  await page.evaluate(() => window.demo.tick());
+}
+
+// 9b. Automatic ranges hold still under noise, widen at once and narrow only after a while.
+{
+  // Four clusters with bounded noise and one stray point whose reach differs in every frame.
+  const cloud = (seed, stray) => {
+    const r = rng(seed);
+    const real = [];
+    const imag = [];
+    for (let i = 0; i < 1024; i++) {
+      real.push((i & 1 ? 1 : -1) + 0.5 * (r() - 0.5));
+      imag.push((i & 2 ? 1 : -1) + 0.5 * (r() - 0.5));
+    }
+    real[5] = stray;
+    imag[5] = -stray * 0.9;
+    return { real, imag, rate: 48000 };
+  };
+  const same = (a, b) => a.x[0] === b.x[0] && a.x[1] === b.x[1] && a.y[0] === b.y[0] && a.y[1] === b.y[1];
+  // Feed frames until the range differs from `from`, and say how long that took.
+  const untilChanged = async (i, from, make, ms) => {
+    const started = performance.now();
+    for (let k = 0; performance.now() - started < ms; k++) {
+      await feed(i, make(k));
+      if (!same(await S(i), from)) return performance.now() - started;
+      await settle(100);
+    }
+    return null;
+  };
+
+  await feed(3, cloud(1, 1.5));
+  await call(3, 'resetZoom');
+  const first = await S(3);
+  const seen = [];
+  for (let k = 0; k < 20; k++) {
+    // Up to 1.62: past the first frame's stray point, but inside the room the range left around it.
+    await feed(3, cloud(100 + k, 1.4 + (0.24 * ((k * 7) % 10)) / 10));
+    seen.push(await S(3));
+  }
+  report(
+    'constellation: the axes do not move across 20 noisy frames',
+    seen.every((s) => same(s, first)) && Math.abs(first.y[0] + first.y[1]) < 1e-9 && Math.abs(first.x[0] + first.x[1]) < 1e-9,
+    `y ${first.y.map((v) => v.toFixed(2)).join('..')}, centred on the origin`,
+  );
+  await feed(3, cloud(2, 3.5));
+  const wide = await S(3);
+  report('constellation: a point outside the range widens it at once', wide.y[1] >= 3.5 && span(wide.y) > span(first.y) * 1.5, `y ${wide.y.map((v) => v.toFixed(2)).join('..')}`);
+  await feed(3, cloud(3, 1.5));
+  const held = same(await S(3), wide);
+  const took = await untilChanged(3, wide, (k) => cloud(200 + k, 1.5), 6000);
+  const narrow = await S(3);
+  report('constellation: the range narrows only after the data has stayed smaller', held && took != null && took >= 1000 && same(narrow, first), took == null ? 'never narrowed' : `held, then narrowed after ${(took / 1000).toFixed(1)} s`);
+
+  // The same rule on a uPlot y axis.
+  const wave = (seed, amp, spike) => {
+    const s = tone({ amp, noise: 0.4, seed });
+    s.real[40] = spike;
+    return s;
+  };
+  await feed(0, wave(1, 1, 1.5));
+  await call(0, 'resetZoom');
+  const y0 = await S(0);
+  const ys = [];
+  for (let k = 0; k < 20; k++) {
+    await feed(0, wave(300 + k, 1, 1.3 + (0.2 * ((k * 3) % 10)) / 10));
+    ys.push(await S(0));
+  }
+  report('time: the y axis does not move across 20 noisy frames', ys.every((s) => same(s, y0)), `y ${y0.y.map((v) => v.toFixed(2)).join('..')}`);
+  await feed(0, wave(2, 3, 3));
+  const yWide = await S(0);
+  await feed(0, wave(3, 1, 1.5));
+  const yHeld = same(await S(0), yWide);
+  const yTook = await untilChanged(0, yWide, (k) => wave(400 + k, 1, 1.5), 6000);
+  report(
+    'time: y widens at once and narrows only after the data has stayed smaller',
+    span(yWide.y) > span(y0.y) * 2 && yHeld && yTook != null && yTook >= 1000 && same(await S(0), y0),
+    yTook == null ? 'never narrowed' : `${y0.y.map((v) => v.toFixed(2)).join('..')} → ${yWide.y.map((v) => v.toFixed(2)).join('..')}, narrowed after ${(yTook / 1000).toFixed(1)} s`,
+  );
+  // A zoom is the user's doing, so the range is fitted to what is now visible without waiting.
+  await call(0, 'setX', 0, 30);
+  const zoomY = await S(0);
+  report('time: zooming x refits y at once', span(zoomY.y) < span(y0.y) && zoomY.y[1] < 1.5, `y ${zoomY.y.map((v) => v.toFixed(2)).join('..')}`);
+  await call(0, 'resetZoom');
   await page.evaluate(() => window.demo.tick());
 }
 
