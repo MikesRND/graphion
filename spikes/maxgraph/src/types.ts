@@ -83,6 +83,8 @@ export interface ModelResponse {
   schema: string;
   model: string;
   description: Description;
+  /** Every port address mapped to the address of the signal it shows, resolved by the core at attachment. */
+  endpoints: Record<string, string>;
   facts: Record<string, Facts>;
   origins: Record<string, string>;
   capabilities: string[];

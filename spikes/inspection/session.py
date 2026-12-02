@@ -45,7 +45,6 @@ class Session:
         self.adapter = adapter
         self.record_root = Path(record_root) if record_root else None
         self.recorder = None
-        self._producers = document.producers(adapter.document()["description"])
         self._rate_mark = (time.perf_counter(), 0)
         self._rate = None
 
@@ -67,9 +66,9 @@ class Session:
         return position
 
     def _key(self, probe):
-        """Resolve a probe to the signal it shows: its direct producer's output and a channel."""
+        """Resolve a probe to the signal it shows: its terminal's address, from the document, and a channel."""
         address = document.address(probe["path"], probe["port"])
-        return (self._producers.get(address, address), int(probe.get("channel", 0)))
+        return (document.terminal(self.adapter.document(), address), int(probe.get("channel", 0)))
 
     def observe(self, request):
         """Answer from the current snapshot; None when the client's ``since`` already names it."""

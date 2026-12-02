@@ -75,11 +75,23 @@ def build_model(name):
     return root
 
 
-def walk(block, path="root"):
-    """Yield (path, block) in the same preorder and path spelling describe() uses."""
-    yield path, block
-    for name, child in block.children.items():
-        yield from walk(child, f"{path}/{name.replace('~', '~0').replace('/', '~1')}")
+def endpoint_map(root, blocks):
+    """Map every In and Out address to the address of its terminal, resolved once by the core.
+
+    ``blocks`` is ``dict(walk_blocks(root))``. A terminal is the producer's
+    output or an external input of ``root``'s scope, so every alias of one
+    signal maps to the same address, and a probe on any of them reads it.
+    """
+    from graphion import resolve_endpoint
+
+    paths = {id(block): path for path, block in blocks.items()}
+    out = {}
+    for path, block in blocks.items():
+        for name, field in type(block).schema.items():
+            if field.kind in ("In", "Out"):
+                terminal, port = resolve_endpoint(root, block, name)
+                out[document.address(path, name)] = document.address(paths[id(terminal)], port)
+    return out
 
 
 def _source(cls):
@@ -125,9 +137,8 @@ def _nbytes(declaration):
     return int(count) * np.dtype(dtype["value"]).itemsize
 
 
-def gather_facts(root, description):
-    """Collect the provider facts for every block of a set-up model."""
-    blocks = dict(walk(root))
+def gather_facts(blocks, description):
+    """Collect the provider facts for every block of a set-up model; ``blocks`` maps path to block."""
     out = {}
     for record in description["blocks"]:
         path, block = record["path"], blocks[record["path"]]
@@ -169,12 +180,17 @@ class NumpyFrameAdapter:
     )
 
     def __init__(self, root, name="model"):
+        from graphion import walk_blocks
+
         self.root = root
         self.name = name
-        self.blocks = dict(walk(root))
+        self.blocks = dict(walk_blocks(root))
         description = root.describe()
-        self._document = document.compose(description, gather_facts(root, description), self.capabilities, name)
-        self._producers = document.producers(description)
+        # Resolved once per attachment: topology is fixed once a model is built.
+        endpoints = endpoint_map(root, self.blocks)
+        self._document = document.compose(
+            description, endpoints, gather_facts(self.blocks, description), self.capabilities, name
+        )
 
         # One condition guards every field below. The model thread holds "busy"
         # while hooks run; readers wait for it to clear and take priority over the next tick.
@@ -372,7 +388,7 @@ class NumpyFrameAdapter:
         """
         from graphion import UnavailablePortError
 
-        path, name = document.split_address(self._producers.get(address, address))
+        path, name = document.split_address(document.terminal(self._document, address))
         block = self.blocks.get(path)
         if block is None:
             return None, None, "no such block"

@@ -898,6 +898,101 @@ def check_first_call_paused():
     adapter.close()
 
 
+def check_endpoints():
+    """Check that the document's endpoint map comes from the core and agrees with every connection record."""
+    from graphion import resolve_endpoint
+
+    for name in ("ber", "ddc", "unbound"):
+        adapter = NumpyFrameAdapter(build_model(name), name)
+        doc = adapter.document()
+        endpoints = doc["endpoints"]
+        paths = {id(block): path for path, block in adapter.blocks.items()}
+        resolved = all(
+            endpoints[f"{path}::{port}"] == f"{paths[id(terminal)]}::{terminal_port}"
+            for path, block in adapter.blocks.items()
+            for port, field in type(block).schema.items()
+            if field.kind in ("In", "Out")
+            for terminal, terminal_port in [resolve_endpoint(adapter.root, block, port)]
+        )
+        connections = doc["description"]["connections"]
+        consistent = all(
+            endpoints[f"{c['destination']['path']}::{c['destination']['port']}"]
+            == endpoints[f"{c['source']['path']}::{c['source']['port']}"]
+            for c in connections
+        )
+        terminals = {
+            terminal: type(adapter.blocks[terminal.rpartition("::")[0]]).schema[terminal.rpartition("::")[2]].kind
+            for terminal in endpoints.values()
+        }
+        report(
+            f"{name}: every port's endpoint is the core's, and both ends of each connection share it",
+            resolved and consistent and set(terminals.values()) <= {"In", "Out"},
+            f"{len(endpoints)} ports, {len(set(endpoints.values()))} signals",
+        )
+        if name == "unbound":
+            report(
+                "unbound: the forwarded input resolves to the root's own external input",
+                endpoints["root/tune::x"] == "root::x" and terminals["root::x"] == "In",
+            )
+        adapter.close()
+
+
+def check_aliases():
+    """Check that a forwarded port and its producer select the same signal, live and in replay with no model."""
+    pairs = {
+        "forwarded output": (("root/dut", "y0"), ("root/dut/ddc0/fir", "y")),
+        "forwarded input": (("root/dut/ddc0/tune", "x"), ("root/stim", "y")),
+        "connected input": (("root/scope0", "x"), ("root/dut/ddc0/fir", "y")),
+    }
+    probes = [
+        {"id": f"{label}:{end}", "path": path, "port": port}
+        for label, ends in pairs.items()
+        for end, (path, port) in zip(("alias", "producer"), ends, strict=True)
+    ]
+    request = {"probes": probes}
+
+    def same(observation, label):
+        alias, producer = f"{label}:alias", f"{label}:producer"
+        meta = observation["frames"]
+        return (
+            "missing" not in meta[alias]
+            and meta[alias] == meta[producer]
+            and observation.array(alias).tobytes() == observation.array(producer).tobytes()
+        )
+
+    session = attach(build_model("ddc"), "ddc")
+    with tempfile.TemporaryDirectory() as directory:
+        session.record({"on": True, "path": directory})
+        live = [session.advance(request) for _ in range(2)]
+        session.record({"on": False})
+        replay = Session(ReplayAdapter(directory))
+        replayed = [replay.advance(request) for _ in live]
+        for label in pairs:
+            report(
+                f"aliases: a {label} and its producer select the same signal live and in replay",
+                all(same(o, label) for o in live + replayed)
+                and [comparable(o) for o in replayed] == [comparable(o) for o in live],
+                pairs[label][1][0],
+            )
+    session.adapter.close()
+
+
+def check_old_document():
+    """Check that a recording whose document predates the endpoint map is refused."""
+    with tempfile.TemporaryDirectory() as directory:
+        manifest = {
+            "format": "graphion.inspection.recording/1",
+            "document": {"schema": "graphion.inspection.document/0"},
+        }
+        (Path(directory) / "manifest.json").write_text(json.dumps(manifest))
+        try:
+            ReplayAdapter(directory)
+            refused = ""
+        except ValueError as error:
+            refused = str(error)
+    report("recording: a document without an endpoint map is refused at load", "document/0" in refused, refused)
+
+
 class _Mode(enum.Enum):
     FAST = 1
 
@@ -967,6 +1062,9 @@ def main():
     check_host_profiler()
     check_trace_off_paused()
     check_first_call_paused()
+    check_endpoints()
+    check_aliases()
+    check_old_document()
     check_values()
     print(f"{sum(RESULTS)} of {len(RESULTS)} checks passed")
     sys.exit(0 if all(RESULTS) else 1)

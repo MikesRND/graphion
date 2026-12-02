@@ -3,7 +3,9 @@
 A throwaway experiment, not part of Graphion. It tests a layer between a model
 and its user interfaces: one protocol, a session behind it, and one adapter per
 kind of target. The page in [`../maxgraph`](../maxgraph/README.md) is its only
-client so far. Nothing under `src/graphion` was changed for it.
+client so far. It was built without changing `src/graphion`; it now uses the
+core's `walk_blocks()` and `resolve_endpoint()` (commit `6067e52`) instead of
+its own walk and connection-following.
 
 ## Run it
 
@@ -30,7 +32,7 @@ Recordings are made with the page's **Record** button and land in
 
 | File | Role |
 | --- | --- |
-| `document.py` | Composes the model document: `describe()` plus facts from named providers, with each kind of fact's origin stated. Resolves every port to its direct producer. |
+| `document.py` | Composes the model document: `describe()` plus facts from named providers, with each kind of fact's origin stated, and the endpoint map: every port address to the terminal `resolve_endpoint()` reported at attachment. The session, recorder and replay read signals through that map, so a forwarded port and its producer select one signal with or without a model. |
 | `snapshots.py` | A snapshot: one moment of a target, copied once, immutable, shared by every client. |
 | `adapter.py` | The live adapter for the Python/NumPy frame profile. The only code that touches block objects. Runs the model on its own thread, publishes snapshots, and decides which ports may be shown. |
 | `observer.py` | Observes run entry points with `sys.monitoring` and keeps each producer's production evidence: whether it has produced since reset, and the tick of its last observed production. |
@@ -118,7 +120,7 @@ runs everything. All passed on the last run.
 
 | Check | Result |
 | --- | --- |
-| Layer checks in Python: two example models, the unbound and bound models, presence and freshness fixtures, observer ownership, a host profiler, awkward values | 113 of 113 |
+| Layer checks in Python: two example models, the unbound and bound models, presence and freshness fixtures, observer ownership, a host profiler, endpoint resolution and aliases, awkward values | 121 of 121 |
 | Freshness as the diagram and pop-out derive it, in Node | 7 of 7 |
 | The page's transforms against NumPy, in Node | 56 of 56 |
 | The scope component alone, in headless Chrome | 29 of 29 |
@@ -298,7 +300,7 @@ includes it.
 
 ## Known limits
 
-- **Recording is all or nothing**: every direct producer's output, every tick.
+- **Recording is all or nothing**: every signal's terminal, every tick.
   There is no selection, decimation or size cap.
 - **Call stepping follows the traced order**; there are no breakpoints on a
   chosen block or condition.

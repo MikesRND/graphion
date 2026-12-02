@@ -44,7 +44,7 @@ class Recorder:
         self._offset = 0
         doc = adapter.document()
         # Record each signal once, at the terminal it resolves to; aliases read it on replay.
-        self._addresses = sorted(set(document.producers(doc["description"]).values()))
+        self._addresses = sorted(set(doc["endpoints"].values()))
         values = {}
         for block in doc["description"]["blocks"]:
             for name, value in block["parameters"].items():
@@ -101,6 +101,10 @@ class ReplayAdapter:
         manifest = json.loads((self.directory / "manifest.json").read_text())
         if manifest.get("format") != FORMAT:
             raise ValueError(f"unsupported recording format {manifest.get('format')!r}")
+        schema = manifest.get("document", {}).get("schema")
+        if schema != document.SCHEMA:
+            # Replay reads signals through the document's endpoint map, which older documents lack.
+            raise ValueError(f"unsupported document schema {schema!r} in recording")
         self._values = manifest["values"]
         self._ticks = [json.loads(line) for line in (self.directory / "ticks.jsonl").read_text().splitlines() if line]
         payload = self.directory / "frames.bin"
@@ -108,7 +112,6 @@ class ReplayAdapter:
         empty = payload.stat().st_size == 0
         self._frames = np.empty(0, dtype=np.uint8) if empty else np.memmap(payload, dtype=np.uint8, mode="r")
         self._document = {**manifest["document"], "capabilities": sorted(self.capabilities)}
-        self._producers = document.producers(self._document["description"])
         self.name = self._document["model"]
         self._cursor = 0
         self._moves = 0
@@ -154,7 +157,7 @@ class ReplayAdapter:
         record = self._record()
         if record is None:
             raise KeyError("before the first recorded tick")
-        entry = record["frames"][self._producers.get(address, address)]
+        entry = record["frames"][document.terminal(self._document, address)]
         if "missing" in entry:
             raise KeyError(entry["missing"])
         return self._array(entry["at"])
@@ -162,7 +165,7 @@ class ReplayAdapter:
     def _frame(self, address, channel, record):
         if record is None:
             return Frame(missing="before the first recorded tick")
-        entry = record["frames"].get(self._producers.get(address, address))
+        entry = record["frames"].get(document.terminal(self._document, address))
         if entry is None:
             return Frame(missing="not recorded")
         if "missing" in entry:

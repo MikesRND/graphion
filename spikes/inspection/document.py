@@ -3,9 +3,15 @@
 describe() stays the authority for structure. Everything the user interface
 needed beyond it is added here, and ``origins`` says where each kind of fact
 came from so a reader can tell declared structure from tooling and convention.
+
+``endpoints`` maps every port address to the address of its terminal, as
+graphion.resolve_endpoint() reported it when the adapter attached. The
+session, the recorder and replay all read signals through it, so a forwarded
+port and its producer select the same signal with or without a live model.
 """
 
-SCHEMA = "graphion.inspection.document/0"
+# Version 1 added ``endpoints``, resolved by the core, in place of following connection records here.
+SCHEMA = "graphion.inspection.document/1"
 
 ORIGINS = {
     "source": "tooling: Python source lookup on the definition",
@@ -13,7 +19,7 @@ ORIGINS = {
     "nbytes": "derived: resolved shape and dtype in the description",
     "rate": "library: graphion.dsp stream_ports convention",
     "display": "tooling: hint registry keyed by definition",
-    "producer": "derived: connection records followed to the direct producer",
+    "producer": "core: graphion.resolve_endpoint() within the attached root",
 }
 
 # Which port a display block shows by default, keyed by definition identity.
@@ -35,41 +41,21 @@ def split_address(text):
     return path, name
 
 
-def producers(description):
-    """Map every port address to its direct producer by following connection records.
-
-    A forwarded input or output resolves through the hierarchy to the output
-    that computes it. An external input with no source resolves to itself.
-    """
-    sources = {
-        address(c["destination"]["path"], c["destination"]["port"]): address(c["source"]["path"], c["source"]["port"])
-        for c in description["connections"]
-    }
-    out = {}
-    for block in description["blocks"]:
-        for declaration in block["declarations"]:
-            if declaration["kind"] not in ("In", "Out"):
-                continue
-            start = current = address(block["path"], declaration["name"])
-            # The bound keeps a miswired cycle of forwarding records from looping forever.
-            for _ in range(len(sources) + 1):
-                if current not in sources:
-                    break
-                current = sources[current]
-            out[start] = current
-    return out
+def terminal(doc, text):
+    """Return the address of the signal a port address shows; an unknown address stands for itself."""
+    return doc["endpoints"].get(text, text)
 
 
-def compose(description, facts, capabilities, name):
+def compose(description, endpoints, facts, capabilities, name):
     """Assemble the document served to clients."""
-    resolved = producers(description)
     for path, entry in facts.items():
         for port, port_facts in entry["ports"].items():
-            port_facts["producer"] = resolved.get(address(path, port))
+            port_facts["producer"] = endpoints.get(address(path, port))
     return {
         "schema": SCHEMA,
         "model": name,
         "description": description,
+        "endpoints": endpoints,
         "facts": facts,
         "origins": ORIGINS,
         "capabilities": sorted(capabilities),
