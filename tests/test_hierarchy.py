@@ -18,6 +18,7 @@ from graphion import (
     State,
     UnavailablePortError,
     WiringError,
+    walk_blocks,
 )
 from graphion.dsp.blocks import Gain
 from tests.typing_helpers import misuse
@@ -93,6 +94,44 @@ class HierarchyTests(unittest.TestCase):
         with self.assertRaises(RegistrationError):
             parent.child("reserved", candidate)
         self.assertIs(other.child("valid", candidate), candidate)
+
+    def test_walker_matches_description_paths_and_order_for_root_and_subtree(self):
+        root = Block()
+        branch = root.child("a/~b", Block())
+        leaf = branch.child("~/", Block())
+        tail = branch.child("tail", Block())
+        last = root.child("last~1", Block())
+        # The walk is lazy, but the topology recorded before it starts is complete.
+        walk = walk_blocks(root)
+        self.assertEqual(next(walk), ("root", root))
+        self.assertEqual(
+            list(walk),
+            [
+                ("root/a~1~0b", branch),
+                ("root/a~1~0b/~0~1", leaf),
+                ("root/a~1~0b/tail", tail),
+                ("root/last~01", last),
+            ],
+        )
+        self.assertEqual(
+            list(walk_blocks(branch)),
+            [("root", branch), ("root/~0~1", leaf), ("root/tail", tail)],
+        )
+        self.assertEqual(list(walk_blocks(leaf)), [("root", leaf)])
+        for stage in ("open", "configured"):
+            if stage == "configured":
+                root.setup(context())
+            for selected in (root, branch, leaf):
+                with self.subTest(stage=stage, selected=selected._identity()):
+                    walked = list(walk_blocks(selected))
+                    self.assertEqual(
+                        [path for path, _ in walked],
+                        [record["path"] for record in selected.describe()["blocks"]],
+                    )
+                    # Diagnostic identities share the escaping, rooted at the lifecycle root.
+                    if selected is root:
+                        for path, block in walked:
+                            self.assertEqual(block._identity(), f"{path} (Block)")
 
     def test_cycles_configured_children_and_late_registration_are_rejected(self):
         root = Block()

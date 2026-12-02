@@ -207,3 +207,14 @@ def execution_typing_checks() -> None:
     assert_type(split, Array | Any)
     assert split is not None
     assert Sink().run() is None
+
+
+def topology_query_checks() -> None:
+    from collections.abc import Iterator
+
+    parent = Parent()
+    assert_type(profile.walk_blocks(parent), Iterator[tuple[str, Block]])
+    terminal, port = profile.resolve_endpoint(parent, parent.amp, "x")
+    assert_type(terminal, Block)
+    assert_type(port, str)
+    assert_type(terminal.schema[port].kind, str)

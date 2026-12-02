@@ -24,6 +24,7 @@ from graphion import (
     Param,
     State,
     StorageError,
+    walk_blocks,
 )
 from graphion.dsp.blocks import Gain
 from graphion.profile.numpy_frame import _storage as arrays
@@ -662,6 +663,18 @@ class Child(Parent): pass
             )
         )
         self.assertEqual(snapshot["unresolved"], [])
+        # Block records follow the public walker, so its paths key the same nodes.
+        walked = [path for path, _ in walk_blocks(model)]
+        self.assertEqual(walked, [item["path"] for item in before["blocks"]])
+        self.assertEqual(walked, [item["path"] for item in snapshot["blocks"]])
+        self.assertEqual(
+            [path for path, _ in walk_blocks(model.branch)],
+            [item["path"] for item in subtree["blocks"]],
+        )
+        self.assertEqual(
+            [type(block).__qualname__ for _, block in walk_blocks(model)],
+            [item["definition"]["qualname"] for item in snapshot["blocks"]],
+        )
         self.assert_plain_snapshot(before)
         self.assert_plain_snapshot(snapshot)
         self.assert_plain_snapshot(subtree)

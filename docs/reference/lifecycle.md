@@ -216,6 +216,8 @@ require unused siblings' external inputs to be bound merely to run that consumer
 Building the final input bindings must not depend on sibling registration order.
 A signal cycle with distinct writers is valid: endpoint resolution stops at
 producer output storage and does not recursively follow that producer's inputs.
+[`resolve_endpoint()`](introspection.md#topology-queries) exposes the same
+resolution for inspection.
 Output forwarding itself travels upward through the hierarchy and has no signal
 cycle.
 

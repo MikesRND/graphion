@@ -14,6 +14,8 @@ The framework exposes:
 - An immutable `connections` view in recording order, containing this owner's
   [connection records](ports-and-connections.md#recording-a-connection).
 - `describe()`, which returns a structural description of the tree.
+- The module-level [topology queries](#topology-queries) `walk_blocks()` and
+  `resolve_endpoint()`, which return live block objects for a selected subtree.
 
 ### Class schema records
 
@@ -62,6 +64,51 @@ or execution settings. `port_spec` is a reserved framework-owned member.
 The initial author `reset()` hook runs before local setup completes. It can
 access allocated arrays but cannot yet call this block's `port_spec()`. Later
 explicit reset calls can read the configured specs.
+
+<a id="topology-queries"></a>
+
+### Topology queries
+
+`walk_blocks` and `resolve_endpoint` are exported from `graphion` and
+`graphion.profile.numpy_frame`. Both read the hierarchy and connections recorded
+so far, so they work before build and setup, and neither allocates arrays,
+evaluates axes or invokes block hooks. The selected `root` may be any block; its
+subtree is queried as though it were the described block.
+
+`walk_blocks(root)` yields `(path, block)` pairs in registration preorder,
+beginning with `("root", root)`. Paths use the escaping defined for
+[description paths](#root-record), so the sequence of paths equals the `path`
+values of `root.describe()["blocks"]`, in the same order:
+
+```python
+for path, block in walk_blocks(model):
+    print(path, type(block).__qualname__)
+```
+
+`resolve_endpoint(root, block, port)` follows the recorded connections from
+`block.port` and returns `(terminal_block, terminal_port)`. Read
+`terminal_block.schema[terminal_port].kind` to tell the two kinds of terminal apart:
+
+| Terminal kind | Meaning |
+|---|---|
+| `Out` | The direct producer's output, whether its storage is framework-allocated or supplied with `bind_output()`. Forwarded outputs and connected inputs fed by them resolve here. |
+| `In` | An external input of the selected scope: an unconnected input, or an input of `root` itself. An input of `root` is a terminal even when an ancestor outside the subtree connected it. |
+
+Resolution travels up input forwarding and down output forwarding but never
+through a producer's inputs, so [caller-scheduled feedback](lifecycle.md#whole-tree-finalization)
+resolves to the other producer's output without recursion. Build validation and
+whole-tree input binding use the same resolution from the lifecycle root.
+For example, a port fed through a subtree boundary resolves differently by scope:
+
+```python
+resolve_endpoint(testbench, ddc.tune, "x")  # (stimulus, "y")
+resolve_endpoint(ddc, ddc.tune, "x")  # (ddc, "x")
+```
+
+`resolve_endpoint` raises `WiringError` if `block` is not `root` or one of
+its descendants, or if `port` does not name an `In` or `Out` declaration of
+`block`. The terminal block always lies in the selected subtree, so its
+`walk_blocks()` path names the endpoint in that scope's description.
 
 <a id="the-structural-description"></a>
 

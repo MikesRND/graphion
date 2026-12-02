@@ -12,7 +12,8 @@ through their own mechanisms.
 
 `graphion.profile.numpy_frame` implements the Python/NumPy frame
 Implementation Profile, identified as `python.numpy.frame` by `describe()`.
-It exports `Block`, `Ctx`, declaration types and tokens, and errors.
+It exports `Block`, `Ctx`, declaration types and tokens, errors, and the
+[topology queries](introspection.md#topology-queries) `walk_blocks` and `resolve_endpoint`.
 The root `graphion` package re-exports
 those same authoring objects.
 
