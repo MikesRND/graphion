@@ -20,6 +20,7 @@ from graphion import (
     WiringError,
 )
 from graphion.profile.numpy_frame import _storage as arrays
+from graphion.profile.numpy_frame import block as block_module
 from tests.test_connections import Scale, Source, context
 from tests.typing_helpers import misuse
 
@@ -147,7 +148,7 @@ class FinalizationTests(unittest.TestCase):
             patch.object(arrays, "validate_input_storage", side_effect=AssertionError("overlap")),
             patch.object(arrays, "readonly_view", side_effect=AssertionError("view")),
             patch.object(arrays, "allocate", side_effect=AssertionError("allocation")),
-            patch.object(Block, "_endpoint_source", side_effect=AssertionError("endpoint traversal")),
+            patch.object(block_module, "_follow_endpoint", side_effect=AssertionError("endpoint traversal")),
         ):
             model.x = original
             original.fill(4)

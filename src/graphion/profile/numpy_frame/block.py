@@ -361,7 +361,7 @@ class Block:
         block = self
         while block._parent is not None:
             # cast(str): every block with a parent was registered under a validated string name.
-            parts.append(cast(str, block._child_name).replace("~", "~0").replace("/", "~1"))
+            parts.append(_path_component(cast(str, block._child_name)))
             block = block._parent
         path = "/".join(("root", *reversed(parts)))
         return f"{path} ({type(self).__qualname__})"
@@ -372,10 +372,13 @@ class Block:
             yield from child._walk()
 
     def _input_sources(self) -> Iterator[tuple["Block", str, "Block", str]]:
+        # Build validation and whole-tree input binding both read endpoints
+        # here, through the same resolution as the public resolve_endpoint().
+        # Called on the lifecycle root, whose inputs have no recorded source.
         for node in self._walk():
             for name, field in node.schema.items():
                 if field.kind == "In":
-                    source, port = node._endpoint_source(name)
+                    source, port = _follow_endpoint(self, node, name)
                     yield node, name, source, port
 
     def child[B: Block](self, name: str, block: B) -> B:
@@ -441,16 +444,6 @@ class Block:
         records = (*self._connections, connection)
         destination_block._incoming[destination_port] = connection
         self._connections = records
-
-    def _endpoint_source(self, name: str) -> tuple["Block", str]:
-        # Inputs travel up boundary forwarding until an external slot or an
-        # output is reached. Outputs then travel down to their direct producer.
-        # Never follow the producer's inputs: signal feedback is caller-ordered.
-        block: Block = self
-        while name in block._incoming:
-            edge = block._incoming[name]
-            block, name = edge.source_block, edge.source_port
-        return block, name
 
     def _configure_connections(self):
         # Every direct child's declarations are now resolved. Input forwarding
@@ -834,3 +827,67 @@ class Block:
             self._requires_reset = True
             raise
         self._pending = False
+
+
+def _path_component(name: str) -> str:
+    # Escape "~" first so the "~1" produced for "/" is not escaped again.
+    # describe() paths and diagnostic identities must agree on this encoding.
+    return name.replace("~", "~0").replace("/", "~1")
+
+
+def walk_blocks(root: Block) -> Iterator[tuple[str, Block]]:
+    """Yield ``(path, block)`` for ``root`` and its descendants in registration preorder.
+
+    The first pair is ``("root", root)``. Each child path appends the child's
+    registration name, with ``~`` escaped as ``~0`` and ``/`` as ``~1``, so the
+    paths and their order match the block records of ``root.describe()``.
+    The walk reads the children registered so far and does not require build
+    or setup.
+    """
+    return _walk_paths(root, "root")
+
+
+def _walk_paths(block: Block, path: str) -> Iterator[tuple[str, Block]]:
+    yield path, block
+    for name, child in block._children.items():
+        yield from _walk_paths(child, f"{path}/{_path_component(name)}")
+
+
+def resolve_endpoint(root: Block, block: Block, port: str) -> tuple[Block, str]:
+    """Follow recorded wiring from a port to its terminal endpoint within ``root``'s subtree.
+
+    Return ``(terminal_block, terminal_port)``. The terminal is an ``Out`` of
+    the producer that owns the storage, whether framework-allocated or supplied
+    with ``bind_output()``, or an ``In`` that is an external input of the
+    selected scope. An input of ``root`` itself is a terminal even when an
+    ancestor outside the subtree wired it. The producer's own inputs are never
+    followed, so caller-scheduled feedback resolves without recursion.
+
+    Resolution reads the connections recorded so far and does not require build
+    or setup. Raise ``WiringError`` if ``block`` is not ``root`` or one of its
+    descendants, or if ``port`` does not name an ``In`` or ``Out`` of ``block``.
+    """
+    if not isinstance(block, Block):
+        raise WiringError("block must be a Block in the selected subtree")
+    ancestor = block
+    while ancestor is not root:
+        ancestor = ancestor._parent
+        if ancestor is None:
+            raise WiringError(f"{block._identity()}: block is outside the selected subtree")
+    field = block.schema.get(port) if isinstance(port, str) else None
+    if field is None or field.kind not in ("In", "Out"):
+        raise WiringError(f"{block._identity()}: {port!r} does not name an In or Out declaration")
+    return _follow_endpoint(root, block, port)
+
+
+def _follow_endpoint(root: Block, block: Block, port: str) -> tuple[Block, str]:
+    # Inputs travel up boundary forwarding until an external slot or an
+    # output is reached. Outputs then travel down to their direct producer.
+    # Never follow the producer's inputs: signal feedback is caller-ordered.
+    # Every connection owned inside the subtree has both endpoints inside it,
+    # so the only edge leading out is one an ancestor recorded into an input
+    # of root. Stopping there keeps the terminal within the selected scope.
+    while port in block._incoming and not (block is root and block.schema[port].kind == "In"):
+        edge = block._incoming[port]
+        block, port = edge.source_block, edge.source_port
+    return block, port

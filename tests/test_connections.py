@@ -4,6 +4,8 @@ from unittest.mock import patch
 
 import numpy as np
 
+from examples.ddc.ddc_tb import ADC_RATE
+from examples.ddc.ddc_tb import Testbench as DdcTestbench
 from graphion import (
     Array,
     Block,
@@ -21,8 +23,11 @@ from graphion import (
     StorageError,
     UnavailablePortError,
     WiringError,
+    resolve_endpoint,
+    walk_blocks,
 )
 from graphion.profile.numpy_frame import _storage as arrays
+from graphion.profile.numpy_frame import block as block_module
 from tests.typing_helpers import misuse
 
 
@@ -420,3 +425,136 @@ class ConnectionTests(unittest.TestCase):
             self.assertFalse(parent._tree.failed)
             with self.assertRaisesRegex(SetupError, "requires successful setup"):
                 worker.run()
+
+    def test_resolve_forwarded_and_supplied_outputs_to_their_producer(self):
+        source = Source()
+        inner = Forward(supplied=source)
+        outer = Forward(supplied=inner)
+        supplied = Source()
+        supplied.bind_output("y", np.zeros(4))
+        parent = Boundary()
+        parent.child("producer", supplied)
+        consumer = parent.child("consumer", Scale())
+        parent.connect(supplied, "y", consumer, "x")
+        parent.connect(supplied, "y", parent, "y")
+        owner = Boundary()
+        owner.bind_output("y", np.zeros(4))
+        for stage in ("recorded", "configured"):
+            if stage == "configured":
+                for model in (outer, parent, owner):
+                    model.setup(context())
+            for root, block, port, expected in [
+                (outer, outer, "y", (source, "y")),
+                (outer, inner, "y", (source, "y")),
+                (inner, inner, "y", (source, "y")),
+                (outer, source, "y", (source, "y")),
+                (parent, parent, "y", (supplied, "y")),
+                (parent, consumer, "x", (supplied, "y")),
+                (owner, owner, "y", (owner, "y")),
+            ]:
+                with self.subTest(stage=stage, block=block._identity(), port=port):
+                    terminal = resolve_endpoint(root, block, port)
+                    self.assertIs(terminal[0], expected[0])
+                    self.assertEqual(terminal[1], expected[1])
+                    self.assertEqual(terminal[0].schema[terminal[1]].kind, "Out")
+
+    def test_resolve_input_chain_stops_at_the_selected_scope(self):
+        root = Boundary()
+        branch = root.child("branch", Boundary())
+        leaf = branch.child("leaf", Scale())
+        sibling = root.child("sibling", Scale())
+        branch.connect(branch, "x", leaf, "x")
+        branch.connect(leaf, "y", branch, "y")
+        root.connect(root, "x", branch, "x")
+        root.connect(branch, "y", sibling, "x")
+        unwired = branch.child("unwired", Scale())
+        for root_scope, block, port, expected in [
+            (root, leaf, "x", (root, "x")),
+            (root, branch, "x", (root, "x")),
+            (root, root, "x", (root, "x")),
+            # The parent wired branch.x, but resolution stays within branch.
+            (branch, leaf, "x", (branch, "x")),
+            (branch, branch, "x", (branch, "x")),
+            (leaf, leaf, "x", (leaf, "x")),
+            (branch, unwired, "x", (unwired, "x")),
+            (root, sibling, "x", (leaf, "y")),
+            (root, root, "y", (root, "y")),
+        ]:
+            with self.subTest(root=root_scope._identity(), block=block._identity(), port=port):
+                terminal = resolve_endpoint(root_scope, block, port)
+                self.assertIs(terminal[0], expected[0])
+                self.assertEqual(terminal[1], expected[1])
+
+    def test_resolve_ddc_port_from_testbench_and_from_ddc_subtree(self):
+        tb = DdcTestbench()
+        tune = tb.dut.ddc0.tune
+        for stage in ("recorded", "configured"):
+            if stage == "configured":
+                tb.setup(Ctx(rate=ADC_RATE, n=4096, channels=1))
+            with self.subTest(stage=stage):
+                self.assertEqual(resolve_endpoint(tb, tune, "x"), (tb.stim, "y"))
+                self.assertEqual(tb.stim.schema["y"].kind, "Out")
+                self.assertEqual(resolve_endpoint(tb.dut, tune, "x"), (tb.dut, "x"))
+                self.assertEqual(resolve_endpoint(tb.dut.ddc0, tune, "x"), (tb.dut.ddc0, "x"))
+                self.assertEqual(tb.dut.ddc0.schema["x"].kind, "In")
+                self.assertEqual(resolve_endpoint(tb, tb.scope0, "x"), (tb.dut.ddc0.fir, "y"))
+        # Runtime bindings agree with the public query for every input in the tree.
+        tb.run()
+        for _, block in walk_blocks(tb):
+            for name, field in block.schema.items():
+                if field.kind == "In":
+                    with self.subTest(block=block._identity(), port=name):
+                        terminal, port = resolve_endpoint(tb, block, name)
+                        self.assertEqual(terminal.schema[port].kind, "Out")
+                        self.assertTrue(np.shares_memory(getattr(block, name), getattr(terminal, port)))
+
+    def test_resolve_rejects_blocks_outside_the_subtree_and_non_ports(self):
+        root = Boundary()
+        branch = root.child("branch", Boundary())
+        leaf = branch.child("leaf", Scale())
+        sibling = root.child("sibling", Scale())
+        for block in (root, sibling, Scale()):
+            with self.subTest(block=block._identity()), self.assertRaisesRegex(WiringError, "outside the selected"):
+                resolve_endpoint(branch, block, "x")
+        with self.assertRaisesRegex(WiringError, "must be a Block"):
+            resolve_endpoint(branch, misuse(object()), "x")
+        for port in ("missing", "gain", "leaf"):
+            with self.subTest(port=port), self.assertRaisesRegex(WiringError, "does not name an In or Out"):
+                resolve_endpoint(root, leaf, port)
+        with self.assertRaisesRegex(WiringError, "does not name an In or Out"):
+            resolve_endpoint(root, branch, misuse(["x"]))
+
+    def test_resolve_caller_scheduled_feedback_without_following_producer_inputs(self):
+        parent = Block()
+        a = parent.child("a", Scale())
+        b = parent.child("b", Scale())
+        parent.connect(a, "y", b, "x")
+        parent.connect(b, "y", a, "x")
+        self.assertEqual(resolve_endpoint(parent, a, "x"), (b, "y"))
+        self.assertEqual(resolve_endpoint(parent, b, "x"), (a, "y"))
+        parent.setup(context())
+        self.assertEqual(resolve_endpoint(parent, a, "x"), (b, "y"))
+        # The recorded self-alias that build later rejects still resolves.
+        other = Block()
+        worker = other.child("worker", Scale())
+        other.connect(worker, "y", worker, "x")
+        self.assertEqual(resolve_endpoint(other, worker, "x"), (worker, "y"))
+        with self.assertRaisesRegex(WiringError, "own output writer"):
+            other.build()
+
+    def test_build_and_input_binding_share_the_public_resolution(self):
+        root = Boundary()
+        source = root.child("source", Source())
+        consumer = root.child("consumer", Scale())
+        root.connect(source, "y", consumer, "x")
+        follow = block_module._follow_endpoint
+        with patch.object(block_module, "_follow_endpoint", wraps=follow) as traced:
+            root.build()
+            self.assertIn(((root, consumer, "x"), {}), traced.call_args_list)
+            traced.reset_mock()
+            root.setup(context())
+            self.assertIn(((root, consumer, "x"), {}), traced.call_args_list)
+            traced.reset_mock()
+            self.assertEqual(resolve_endpoint(root, consumer, "x"), (source, "y"))
+            self.assertEqual(traced.call_args_list, [((root, consumer, "x"), {})])
+        self.assertTrue(np.shares_memory(consumer.x, source.y))
