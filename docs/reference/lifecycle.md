@@ -138,6 +138,7 @@ configuration, the `SetupError` identifies the unresolved axis and child,
 preserving the underlying cause. Unrelated exceptions raised by author axis
 properties propagate unchanged rather than being relabeled as missing child setup.
 All declared storage, including assembly buffers, is ready before processing begins.
+Setup does not execute the numerical graph.
 
 Setup runs once. Automatic build rejection occurs before setup begins and preserves
 the prior state. Once setup begins, failure makes the tree unusable; the topology

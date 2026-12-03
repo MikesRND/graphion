@@ -485,7 +485,7 @@ class Block:
         if not edges:
             raise WiringError(f"{name}: assembly requires at least one contribution")
         if all(not _channels.symbolic(edge.destination_channels) for edge in edges):
-            _channels.tiled_width((edge.rows() for edge in edges), name, WiringError)
+            _channels.tiled_width((edge._rows() for edge in edges), name, WiringError)
         self._incoming[name] = tuple(edges)
         self._connections = (*self._connections, *edges)
 
@@ -495,16 +495,16 @@ class Block:
 
     def _placed_layout(self, name):
         edge = self._placements[name]
-        return edge.owner._layouts[edge.destination_port].contribution(edge)
+        return edge._owner._layouts[edge.destination_port].contribution(edge)
 
     def _resolve_channels(self, ctx):
         for edge in self._connections:
-            channels = edge.channels
+            channels = edge._channels
             if channels is not None:
-                self._resolved_ranges[edge] = _channels.resolve(channels, ctx, edge.label())
+                self._resolved_ranges[edge] = _channels.resolve(channels, ctx, edge._label())
         for name in self._incoming:
             if edges := self._contributions(name):
-                width = _channels.tiled_width((edge.rows() for edge in edges), name, SetupError)
+                width = _channels.tiled_width((edge._rows() for edge in edges), name, SetupError)
                 if name in self._placements:
                     layout = self._placed_layout(name)
                     layout.check_width(width, name)
@@ -519,8 +519,8 @@ class Block:
             source, destination = edge.source_block, edge.destination_block
             source_shape, source_dtype = source._specs[edge.source_port]
             dest_shape, dest_dtype = destination._specs[edge.destination_port]
-            label = edge.label()
-            rows = edge.rows()
+            label = edge._label()
+            rows = edge._rows()
             if rows is not None:
                 label += f" [{rows[0]}:{rows[1]}]"
                 if edge.destination_channels is not None:
@@ -762,8 +762,8 @@ class Block:
                 if name in self._placements:
                     edge = self._placements[name]
                     if supplied:
-                        raise StorageError(f"{edge.label()}: placed output already has supplied storage")
-                    array = self._placed_layout(name).writer(shape, dtype, edge.label())
+                        raise StorageError(f"{edge._label()}: placed output already has supplied storage")
+                    array = self._placed_layout(name).writer(shape, dtype, edge._label())
                 elif supplied:
                     array = self._supplied[name]
                     arrays.validate(array, shape, dtype, name, writable=True)
@@ -984,7 +984,17 @@ def _validate_port(root, block, port):
 
 
 def resolve_sources(root: Block, block: Block, port: str, *, channels: slice | None = None) -> tuple[PortSource, ...]:
-    """Return terminal producers in row order, optionally restricted to a literal leading-axis interval."""
+    """Trace a port to its sources within the selected subtree, in queried-row order.
+
+    Each record gives half-open intervals on the queried port (``channels``)
+    and on its terminal (``source_channels``). Each field is ``None``
+    when its interval covers that entire port.
+
+    An optional literal leading-axis slice restricts the query. An invalid
+    endpoint or query slice raises ``WiringError``. Unresolved bounds or
+    extents needed for the mapping raise ``SetupError``. Incompatible
+    recorded extents or selections outside their source raise ``ShapeError``.
+    """
     _validate_port(root, block, port)
     query = None
     if channels is not None:
@@ -992,4 +1002,4 @@ def resolve_sources(root: Block, block: Block, port: str, *, channels: slice | N
         if not block.schema[port].axes:
             raise WiringError(f"{port}: cannot select channels of a scalar port")
         query = (int(channels.start), int(channels.stop))
-    return tuple(_wiring.sources(root, block, port, query, query, prove_bounds=True))
+    return tuple(_wiring.sources(root, block, port, query, prove_bounds=True))

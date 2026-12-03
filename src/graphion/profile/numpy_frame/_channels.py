@@ -59,11 +59,11 @@ def extent(block, port):
     return int(axes[0]) if axes and _integer(axes[0]) else None
 
 
-def check_bounds(rows, width, label):
+def check_bounds(rows, width, label, *, error=ShapeError):
     if width is None:
         raise SetupError(f"{label}: unresolved leading extent for channel range {rows}")
     if rows[1] > width:
-        raise ShapeError(f"{label}: channel range [{rows[0]}:{rows[1]}] exceeds leading extent {width}")
+        raise error(f"{label}: channel range [{rows[0]}:{rows[1]}] exceeds leading extent {width}")
 
 
 def select(view, rows, cache):

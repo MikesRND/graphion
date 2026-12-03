@@ -113,7 +113,9 @@ its descendants, or if `port` does not name an `In` or `Out` declaration of
 immutable `PortSource` records in queried-row order. Each names a terminal
 `block` and `port`. Its `channels` are half-open row coordinates on the
 queried port and its `source_channels` are coordinates on the terminal.
-`None` denotes the whole port. The optional query slice uses literal bounds.
+Each field is `None` exactly when the record covers that entire port in its own
+coordinate system. An explicit full-width query gives the same records as an
+unrestricted query. The optional query slice uses literal bounds.
 For example, querying rows 1 through 2 of an input connected to producer rows
 4 through 7 returns `channels=(1, 3)` and `source_channels=(5, 7)`.
 
@@ -128,6 +130,9 @@ A path without assembly or selections needs no configured shapes. A selection ne
 leading extent, from a literal declaration, a locally resolved spec or a
 selection already proven in bounds. Symbolic bounds need their recording
 owner's context. An unresolved mapping or extent raises `SetupError`.
+A caller's query extending beyond the queried port raises `WiringError` naming
+that port. A recorded selection extending beyond its source raises `ShapeError`
+naming the connection.
 
 <a id="the-structural-description"></a>
 

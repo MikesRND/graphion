@@ -22,7 +22,7 @@ class Layout:
     stop: int
 
     def contribution(self, edge):
-        start, stop = edge.rows()
+        start, stop = edge._rows()
         return Layout(self.buffer, self.start + start, self.start + stop)
 
     def check_width(self, width, label):
@@ -59,12 +59,12 @@ def placements(root):
             source, port = edge.source_block, edge.source_port
             for forward in _wiring.path(root, source, port):
                 if forward.source_channels is not None:
-                    raise WiringError(f"{edge.label()}: assembly requires whole output forwarding")
+                    raise WiringError(f"{edge._label()}: assembly requires whole output forwarding")
                 source, port = forward.source_block, forward.source_port
             key = (id(source), port)
             if key in placements:
                 raise WiringError(f"{source._identity()}.{port}: output placed twice")
             if port in source._supplied:
-                raise StorageError(f"{edge.label()}: placed output already has supplied storage")
+                raise StorageError(f"{edge._label()}: placed output already has supplied storage")
             placements[key] = (source, port, edge)
     return placements.values()

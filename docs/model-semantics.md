@@ -45,7 +45,7 @@ Capitalized terms have the definitions below, including their plural forms.
 | Split Form | Output Evaluation followed by an optional separate State Update. |
 | Output Evaluation | Computation of Outputs for a Block Iteration. |
 | State Update | Establishing State for subsequent Block Iterations. |
-| Direct Producer | The Block responsible for computing an Output. |
+| Direct Producer | The Block responsible for computing an Output or a specified portion of an Output. |
 | Borrow | Access to storage for a stated lifetime without ownership transfer. |
 | Modeled Effect | A modeled action and associated values, such as changing State or Controls, requesting external I/O, or advancing a random generator. |
 | Reset | Abandoning pending work and restoring State to its Initial Values within a stated scope. |
@@ -98,12 +98,8 @@ processing code. Transformations require explicit authorization and MUST preserv
 the contracted behavior. Boundary forwarding MUST preserve the Direct Producer
 and Output lifetime and MUST NOT add history.
 
-**Proposed S4 amendment.** When an Implementation Profile supports assembling
-an Output, each terminal
-range MUST preserve its Direct Producer. One declared contribution MAY contain
-ranges from several Direct Producers. For example, if a Child assembles ranges
-from two Children and a parent places that Output within a larger Output, the
-two original Direct Producers remain responsible for their respective ranges.
+An Output MAY be composed of portions computed by different Blocks. Forwarding
+such an Output MUST preserve the Direct Producer and lifetime of each portion.
 
 ### S5 Input dependencies
 

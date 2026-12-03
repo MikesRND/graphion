@@ -578,7 +578,7 @@ class ConnectionTests(unittest.TestCase):
             with self.assertRaisesRegex(SetupError, "unresolved leading extent"):
                 resolve_sources(root, block, "y", channels=query)
         root.setup(context())
-        self.assertEqual(resolve_sources(root, root, "y")[0].source_channels, (0, 4))
+        self.assertIsNone(resolve_sources(root, root, "y")[0].source_channels)
 
     def test_invalid_channel_declarations_are_atomic(self):
         root = Boundary()
@@ -634,11 +634,57 @@ class ConnectionTests(unittest.TestCase):
             if known:
                 (record,) = resolve_sources(root, relay, "y", channels=slice(1, 2))
                 self.assertEqual((record.block, record.source_channels), (source, (2, 3)))
-                with self.assertRaisesRegex(ShapeError, "exceeds leading extent"):
+                with self.assertRaisesRegex(
+                    WiringError, r"^root/relay \(.*Relay\)\.y: channel range .*exceeds leading extent"
+                ):
                     resolve_sources(root, relay, "y", channels=misuse(slice(1, 4)))
             else:
                 with self.assertRaisesRegex(SetupError, "unresolved leading extent"):
                     resolve_sources(root, relay, "y", channels=slice(0, 1))
+
+    def test_full_coverage_in_each_coordinate_system_before_and_after_setup(self):
+        class Four(Block):
+            y: Array = Out(4, N)
+
+        class Pair(Block):
+            x: Array = In(C, N)
+
+        class Bank(Block):
+            y: Array = Out(8, N)
+
+        root = Block()
+        bank = root.child("bank", Bank())
+        first, last = bank.child("first", Four()), bank.child("last", Four())
+        bank.assemble_output("y", [(first, "y", slice(0, 4)), (last, "y", slice(4, 8))])
+        reader = root.child("reader", Pair())
+        root.connect(bank, "y", reader, "x", channels=slice(5, 7))
+        for configured in (False, True):
+            if configured:
+                root.setup(context().replace(channels=2))
+            for block, port, width in [(first, "y", 4), (bank, "y", 8), (reader, "x", 2)]:
+                self.assertEqual(
+                    resolve_sources(root, block, port, channels=slice(0, width)), resolve_sources(root, block, port)
+                )
+            for block, port, query, producer, coords, source_coords in [
+                (first, "y", None, first, None, None),
+                (bank, "y", slice(4, 8), last, (4, 8), None),
+                (reader, "x", None, last, None, (1, 3)),
+                (reader, "x", slice(0, 1), last, (0, 1), (1, 2)),
+            ]:
+                (record,) = resolve_sources(root, block, port, channels=query)
+                self.assertEqual(
+                    (record.block, record.channels, record.source_channels), (producer, coords, source_coords)
+                )
+
+    def test_query_rejects_out_of_bounds_recorded_selection_as_shape_error(self):
+        class Four(Block):
+            y: Array = Out(4)
+
+        model = Boundary()
+        leaf = model.child("source", Four())
+        model.connect(leaf, "y", model, "y", channels=slice(1, 5))
+        with self.assertRaisesRegex(ShapeError, r"root/source .*\.y -> root .*\.y: channel range .*exceeds"):
+            resolve_sources(model, model, "y", channels=slice(0, 1))
 
     def test_symbolic_bounds_reject_param_references_at_recording(self):
         class Counts(Block):

@@ -28,8 +28,10 @@ storage produce ShapeError/DtypeError failures.
 
 Recording a malformed channel slice or selecting from a scalar raises
 `WiringError`. A symbolic bound that resolves to a fractional or negative
-value, or yields an empty range, raises `SetupError`. A selection exceeding
-the source extent raises `ShapeError`.
+value, or yields an empty range, raises `SetupError`. A recorded selection
+exceeding the source extent raises `ShapeError`. For `resolve_sources()`, a
+caller-supplied slice outside the queried port raises `WiringError`, and an
+unknown extent needed to check the bounds raises `SetupError`.
 
 Assembly rejects empty contributions, scalar ports, duplicate placements,
 ranged forwarding, invalid literal tiling and reads of a producer's own

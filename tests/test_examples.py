@@ -50,7 +50,9 @@ class DdcExampleTests(unittest.TestCase):
                 [(tb.dut.ddc0.fir, "y", (1, 2)), (tb.dut.ddc1.fir, "y", (0, 1))],
             )
         (row,) = resolve_sources(tb, tb.dut, "bands", channels=slice(3, 4))
-        self.assertEqual((row.block, row.port, row.source_channels), (tb.dut.ddc1.fir, "y", (1, 2)))
+        self.assertEqual(
+            (row.block, row.port, row.channels, row.source_channels), (tb.dut.ddc1.fir, "y", (3, 4), (1, 2))
+        )
         previous = bands.copy()
         tb.dut.ddc1.run()
         np.testing.assert_array_equal(previous[:2], bands[:2])
