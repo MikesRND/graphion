@@ -26,6 +26,21 @@ back is harmless, as required for augmented in-place operations.
 Shape/dtype mismatches between configured connection endpoints or supplied
 storage produce ShapeError/DtypeError failures.
 
+Recording a malformed channel slice or selecting from a scalar raises
+`WiringError`. A symbolic bound that resolves to a fractional or negative
+value, or yields an empty range, raises `SetupError`. A recorded selection
+exceeding the source extent raises `ShapeError`. For `resolve_sources()`, a
+caller-supplied slice outside the queried port raises `WiringError`, and an
+unknown extent needed to check the bounds raises `SetupError`.
+
+Assembly rejects empty contributions, scalar ports, duplicate placements,
+ranged forwarding, invalid literal tiling, overlapping literal ranges beside
+symbolic ones and reads of a producer's own rows with `WiringError`. Gaps and
+overlaps that depend on symbolic ranges raise `SetupError`.
+Mismatched widths or trailing dimensions raise `ShapeError`, and mismatched
+dtypes raise `DtypeError`. Placed producers with supplied storage raise
+`StorageError`.
+
 Numerical exceptions propagate unchanged. A failed run may have advanced
 state or partially overwritten outputs; there is no rollback. Every invoked hook failure requires successful Reset before further processing.
 A failed Reset also blocks processing. Pre-invocation rejections leave the called

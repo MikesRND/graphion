@@ -5,30 +5,59 @@ import numpy as np
 
 from examples.blocks import DDC, MultiChannelDDC, Tone
 from examples.blocks.ddc import PASSBAND_HZ
-from examples.ddc.ddc_tb import ADC_RATE, OFFSETS_HZ
+from examples.ddc.ddc_tb import ADC_RATE
 from examples.ddc.ddc_tb import Testbench as DdcTestbench
 from examples.time_domain import FRAME_LENGTH, RATE, TimeDomain
-from graphion import Ctx, SetupError
+from graphion import Array, Block, Ctx, In, SetupError, resolve_sources
 
 
 class DdcExampleTests(unittest.TestCase):
     def test_interfaces_offsets_and_fanout(self):
         tb = DdcTestbench()
-        tb.setup(Ctx(rate=ADC_RATE, n=4096, channels=1))
+
+        class Crossing(Block):
+            x: Array = In(2, 256, dtype=np.complex128)
+
+        crossing = tb.child("crossing", Crossing())
+        tb.connect(tb.dut, "bands", crossing, "x", channels=slice(1, 3))
+        tb.setup(Ctx(rate=ADC_RATE, n=4096, channels=2))
         for _ in range(4):
             self.assertIsNone(tb.run())
-        for output in (tb.dut.y0, tb.dut.y1, tb.dut.y2):
-            self.assertEqual(output.shape, (1, 256))
-            self.assertEqual(output.dtype, np.dtype(np.complex128))
+        self.assertEqual(tb.dut.bands.shape, (6, 256))
+        self.assertEqual(tb.dut.bands.dtype, np.dtype(np.complex128))
         self.assertEqual(tb.dut.output_ctx.n, 256)
         self.assertEqual(tb.dut.output_ctx.rate, Fraction(64_000))
         self.assertIsInstance(tb.dut.output_ctx.rate, Fraction)
         self.assertEqual(tb.dut.output_ctx.dtype, np.dtype(np.complex128))
-        np.testing.assert_allclose(tb.check.offset_hz, OFFSETS_HZ, rtol=0, atol=250)
+        np.testing.assert_allclose(tb.check.offset_hz, [[5000, -8000, 12000], [-5000, 8000, -12000]], rtol=0, atol=250)
         self.assertIs(tb.dut.x, tb.scope_in.x)
         self.assertIs(tb.dut.ddc0.x, tb.dut.ddc1.x)
         self.assertIs(tb.dut.ddc1.x, tb.dut.ddc2.x)
-        self.assertIs(tb.dut.y0, tb.dut.ddc0.y)
+        bands = tb.dut.bands
+        self.assertIs(tb.dut.run(), bands)
+        self.assertFalse(bands.flags.writeable)
+        self.assertTrue(np.shares_memory(crossing.x, bands))
+        self.assertFalse(crossing.x.flags.writeable)
+        np.testing.assert_array_equal(crossing.x, [tb.dut.ddc0.fir.y[1], tb.dut.ddc1.fir.y[0]])
+        for block, port, query, positions in [
+            (tb.dut, "bands", slice(1, 3), [(1, 2), (2, 3)]),
+            (crossing, "x", None, [(0, 1), (1, 2)]),
+        ]:
+            records = resolve_sources(tb, block, port, channels=query)
+            self.assertEqual([r.channels for r in records], positions)
+            self.assertEqual(
+                [(r.block, r.port, r.source_channels) for r in records],
+                [(tb.dut.ddc0.fir, "y", (1, 2)), (tb.dut.ddc1.fir, "y", (0, 1))],
+            )
+        (row,) = resolve_sources(tb, tb.dut, "bands", channels=slice(3, 4))
+        self.assertEqual(
+            (row.block, row.port, row.channels, row.source_channels), (tb.dut.ddc1.fir, "y", (3, 4), (1, 2))
+        )
+        previous = bands.copy()
+        tb.dut.ddc1.run()
+        np.testing.assert_array_equal(previous[:2], bands[:2])
+        np.testing.assert_array_equal(previous[4:], bands[4:])
+        self.assertTrue(np.all(np.any(previous[2:4] != bands[2:4], axis=1)))
         for scope in tb.scopes:
             self.assertIs(scope.ctx, tb.dut.output_ctx)
 
@@ -61,11 +90,8 @@ class DdcExampleTests(unittest.TestCase):
         frames = []
         for start in range(0, signal.shape[1], n):
             chunked.x = signal[:, start : start + n]
-            frames.append(tuple(output.copy() for output in chunked.run()))
-        for i, output in enumerate(expected):
-            np.testing.assert_allclose(
-                np.concatenate([frame[i] for frame in frames], axis=1), output, rtol=1e-9, atol=1e-10
-            )
+            frames.append(chunked.run().copy())
+        np.testing.assert_allclose(np.concatenate(frames, axis=1), expected, rtol=1e-9, atol=1e-10)
 
     def test_ddc_band_edge_relative_to_dc(self):
         amplitudes = []
@@ -104,7 +130,7 @@ class DdcExampleTests(unittest.TestCase):
         tb.dut.ddc0.tune.freq += 4_000
         tb.run()
         tb.run()  # The filter history now contains only the new tuning.
-        np.testing.assert_allclose(tb.check.offset_hz, [1_000, -8_000, 12_000], rtol=0, atol=250)
+        np.testing.assert_allclose(tb.check.offset_hz, [[1_000, -8_000, 12_000]], rtol=0, atol=250)
 
     def test_reset_restores_noisy_stimulus_and_dsp_state(self):
         tb = DdcTestbench()

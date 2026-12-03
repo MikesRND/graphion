@@ -46,9 +46,17 @@ holding declaration-name strings. Record attributes cannot be reassigned.
 Ownership is given by the containing view; these runtime records are distinct
 from the serialized path records returned by `describe()`.
 
-Each destination has at most one source. A source may feed many
-destinations. Connections never sum, concatenate, slice or transform
-arrays implicitly; those operations belong in blocks.
+Each destination channel has at most one source. A source may feed many
+destinations. On any of the three patterns, `channels=slice(start, stop)`
+selects contiguous rows on the source's leading axis and preserves rank.
+Both ends are required. Bounds are non-negative integers or exact dimension
+expressions over `C` and `N` in the recording owner's context. The slice must
+have no step and resolve to a nonempty interval within the source. The
+destination must match its width, trailing dimensions and dtype exactly.
+Set up children with derived contexts when their channel counts differ.
+
+The record's `source_channels` and `destination_channels` hold the declared
+slices, or `None` for a whole port. Selection sets `source_channels`.
 
 A direct input-to-output pass-through is an ordinary block that calls
 `np.copyto(self.y, self.x, casting="no")` in `output(self)`. It writes its own output buffer
@@ -67,8 +75,8 @@ data. A rejected connection does not change existing connection records or bindi
 
 ### Forwarded outputs
 
-An output forwarding connection resolves to the direct producer's cached
-read-only export during setup. The boundary allocates no additional data
+A whole-output forwarding connection resolves to the child's cached read-only
+export during setup. The boundary allocates no additional data
 buffer or view, and execution does not copy or republish a result.
 
 The forwarding record supplies both the runtime connection and the
@@ -78,3 +86,33 @@ Forwarding does not process the source. The owner must have scheduled the
 work it needs. A forwarded output changes when its actual producer writes
 the buffer, including if that child is run directly. There is no
 producer-freshness or execution-order check.
+
+### Assembled outputs
+
+`assemble_output(name, contributions)` places whole child Outs in a single
+boundary Out. Give each direct child, output name and destination slice together.
+
+```python
+self.assemble_output(
+    "bands",
+    [
+        (self.low, "y", slice(0, C)),
+        (self.high, "y", slice(C, 2 * C)),
+    ],
+)
+```
+
+The boundary and each contribution must have a leading axis. The list must
+be nonempty. The ranges must tile from zero to the full boundary width with
+no gaps or overlaps. The call records one connection per contribution in
+list order, with its slice in `destination_channels`. Rejection preserves all
+previous records. The call checks the tiling of an all-literal list and
+rejects overlapping literal ranges in any list. A symbolic range may fill a
+gap, so the remaining tiling check uses the recording owner's context at setup
+entry.
+
+A contribution may forward an entire descendant Out or contain another
+assembly. Each direct producer occupies exactly one range in the outermost
+buffer. A ranged forwarding path, a repeated placement or supplying storage
+for a placed producer is an error. All contributions must agree on trailing
+shape and dtype. The boundary declaration is checked at its usual point in setup.

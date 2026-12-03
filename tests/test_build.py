@@ -23,7 +23,6 @@ from graphion import (
 )
 from graphion.dsp.blocks import Gain
 from graphion.profile.numpy_frame import _storage as arrays
-from graphion.profile.numpy_frame import block as block_module
 from tests.test_connections import Boundary, Scale, Source, context
 from tests.test_describe import declarations
 from tests.test_finalization import Relay
@@ -69,7 +68,7 @@ class BuildTests(unittest.TestCase):
         model.build()
         snapshot = model.describe()
         self.assertEqual(snapshot["topology"], "complete")
-        self.assertEqual(snapshot["schema_version"], 2)
+        self.assertEqual(snapshot["schema_version"], 3)
         for record in snapshot["blocks"]:
             self.assertIsNone(record["context"])
             self.assertIsNone(record["storage"])
@@ -78,7 +77,7 @@ class BuildTests(unittest.TestCase):
                 [{"kind": "symbol", "name": "C"}, {"kind": "symbol", "name": "N"}],
             )
         self.assertNotIn("topology", [fact["fact"] for fact in snapshot["unresolved"]])
-        with patch.object(block_module, "_follow_endpoint", side_effect=AssertionError("repeat validation")):
+        with patch.object(Block, "_check_self_wiring", side_effect=AssertionError("repeat validation")):
             self.assertIsNone(model.build())
         self.assertEqual(model.describe(), snapshot)
 
@@ -145,7 +144,7 @@ class BuildTests(unittest.TestCase):
         assert isinstance(model.worker, Scale)
         snapshot = model.describe()
         output, direct, bound = model.y, model.worker.y, model.x
-        with patch.object(block_module, "_follow_endpoint", side_effect=AssertionError("repeat validation")):
+        with patch.object(Block, "_check_self_wiring", side_effect=AssertionError("repeat validation")):
             self.assertIsNone(model.build())
         self.assertEqual(model._phase, "configured")
         self.assertEqual(model.worker._phase, "configured")

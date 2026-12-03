@@ -19,6 +19,7 @@ from .profile.numpy_frame import (
     Out,
     Param,
     ParamError,
+    PortSource,
     PortSpec,
     RegistrationError,
     Sample,
@@ -30,6 +31,7 @@ from .profile.numpy_frame import (
     WiringError,
     needs_inputs,
     resolve_endpoint,
+    resolve_sources,
     walk_blocks,
 )
 
@@ -50,6 +52,7 @@ __all__ = [
     "Out",
     "Param",
     "ParamError",
+    "PortSource",
     "PortSpec",
     "RegistrationError",
     "Sample",
@@ -61,5 +64,6 @@ __all__ = [
     "WiringError",
     "needs_inputs",
     "resolve_endpoint",
+    "resolve_sources",
     "walk_blocks",
 ]

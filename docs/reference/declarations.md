@@ -139,7 +139,7 @@ at [registration](lifecycle.md#children). Names beginning with `_` are
 reserved for implementation details. The author hooks are `build`, `setup`,
 `reset`, `process`, `output` and `update`; framework-owned `__init__`,
 `run`, `run_output`, `run_update`, `bind_output`,
-`schema`, `ctx`, `child`, `connect`, `children`, `connections`, `describe` and `port_spec` cannot be overridden. The implementation lists reserved
+`schema`, `ctx`, `child`, `connect`, `assemble_output`, `children`, `connections`, `describe` and `port_spec` cannot be overridden. The implementation lists reserved
 names explicitly. Non-Block classes in the inheritance hierarchy, excluding
 `object`, must not define these framework-owned names, even when an earlier class
 in the method resolution order would hide them. Required constructor arguments remain keyword-only, so an

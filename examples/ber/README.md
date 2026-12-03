@@ -17,7 +17,7 @@ CSV contains the same measurements. Plotting imports are deferred; the simulatio
 itself requires only NumPy and Graphion.
 
 `--diagram` opens a separate model window while the sweep runs. It shows the
-actual testbench's child blocks, recorded port connections, configuration and
+schema version 3 description of the actual testbench's child blocks, recorded port connections, configuration and
 resolved output shapes/dtypes, obtained from `describe()`. The window updates
 for each modulation/SNR point and shows frame progress; it stays available
 alongside the BER plot when the sweep finishes. Closing it early does not stop

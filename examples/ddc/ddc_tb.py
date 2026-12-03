@@ -15,6 +15,12 @@ OFFSETS_HZ = np.array([5_000, -8_000, 12_000], dtype=np.float64)
 TONE_AMPLITUDES = np.array([1.0, 1.0, 1.0, 10.0])  # The fourth tone is the interferer.
 
 
+def expected_offsets(channels):
+    """Alternate the tone offsets so each adjacent ADC row has distinguishable peaks."""
+    signs = np.where(np.arange(channels) % 2 == 0, 1, -1)
+    return signs[:, None] * OFFSETS_HZ
+
+
 class Stimulus(Block):
     freqs: tuple = Param(default=DEFAULT_FREQS)
     noise: float = Param(default=0.01)
@@ -24,7 +30,7 @@ class Stimulus(Block):
     # One phase per tone, wrapped to [0, 2*pi) every frame. Feeding absolute
     # time to cos() makes its argument grow without bound, which costs both
     # speed (large-argument range reduction) and phase accuracy on long runs.
-    phase: Array = State(len(TONE_AMPLITUDES), default=0.0, dtype=np.float64)
+    phase: Array = State(C, len(TONE_AMPLITUDES), default=0.0, dtype=np.float64)
 
     def setup(self, ctx: Ctx):
         if self.ctx.dtype.kind != "f" or not np.isfinite(self.noise) or self.noise < 0:
@@ -32,9 +38,10 @@ class Stimulus(Block):
         if len(self.freqs) != len(OFFSETS_HZ):
             raise SetupError("Stimulus needs one frequency per DDC channel")
         # Three in-band tones plus a strong interferer 45 kHz above channel 1.
-        tones = np.append(np.asarray(self.freqs) + OFFSETS_HZ, self.freqs[1] + 45_000)
+        wanted = np.asarray(self.freqs) + expected_offsets(ctx.channels)
+        tones = np.column_stack((wanted, np.full(ctx.channels, self.freqs[1] + 45_000)))
         w = 2 * np.pi * tones / float(self.ctx.rate)
-        self._ramp = w[:, None] * np.arange(self.ctx.n)
+        self._ramp = w[..., None] * np.arange(self.ctx.n)
         self._advance = w * self.ctx.n
         self._rng = np.random.default_rng(self.seed)
         self._initial_rng_state = self._rng.bit_generator.state
@@ -43,7 +50,7 @@ class Stimulus(Block):
         self._rng.bit_generator.state = self._initial_rng_state
 
     def process(self):
-        self.y[...] = TONE_AMPLITUDES @ np.cos(self.phase[:, None] + self._ramp)
+        self.y[...] = TONE_AMPLITUDES @ np.cos(self.phase[..., None] + self._ramp)
         if self.noise:
             self.y[...] += self.noise * self._rng.standard_normal(self.y.shape)
         self.phase[...] = (self.phase + self._advance) % (2 * np.pi)
@@ -54,7 +61,7 @@ class PeakCheck(Block):
     psd0: Array = In(C, Axis("nfft"), dtype=np.float64)
     psd1: Array = In(C, Axis("nfft"), dtype=np.float64)
     psd2: Array = In(C, Axis("nfft"), dtype=np.float64)
-    offset_hz: Array = Out(3, dtype=np.float64)
+    offset_hz: Array = Out(C, 3, dtype=np.float64)
 
     @property
     def nfft(self):
@@ -64,7 +71,8 @@ class PeakCheck(Block):
         self._frequencies = np.fft.fftshift(np.fft.fftfreq(ctx.n, d=1 / float(ctx.rate)))
 
     def output(self):
-        self.offset_hz[...] = [self._frequencies[np.argmax(psd[0])] for psd in (self.psd0, self.psd1, self.psd2)]
+        for band, psd in enumerate((self.psd0, self.psd1, self.psd2)):
+            self.offset_hz[:, band] = self._frequencies[np.argmax(psd, axis=1)]
 
 
 class Testbench(Block):
@@ -84,7 +92,7 @@ class Testbench(Block):
         self.connect(self.stim, "y", self.dut, "x")
         self.connect(self.stim, "y", self.scope_in, "x")
         for i, scope in enumerate(self.scopes):
-            self.connect(self.dut, f"y{i}", scope, "x")
+            self.connect(self.dut, "bands", scope, "x", channels=slice(i * C, (i + 1) * C))
             self.connect(scope, "psd", self.check, f"psd{i}")
 
     def setup(self, ctx: Ctx):
@@ -163,26 +171,26 @@ def main():
     args = parser.parse_args()
 
     tb = Testbench()
-    tb.setup(Ctx(rate=ADC_RATE, n=4096, channels=1))
+    tb.setup(Ctx(rate=ADC_RATE, n=4096, channels=2))
     for scope in (tb.scope_in, *tb.scopes):
         scope.avg = 0.9 if args.save else 0.5
     if not args.save:
         tb.scope0.avg = 0.0
     for _ in range(40 if args.save else 1):
         tb.run()
-    outputs = (tb.dut.y0, tb.dut.y1, tb.dut.y2)
-    print(f"Output rate: {tb.dut.output_ctx.rate!r} Hz; shapes: {[output.shape for output in outputs]}")
+    print(f"Output rate {tb.dut.output_ctx.rate!r} Hz, bands shape {tb.dut.bands.shape}")
 
     plotter = make_plot(tb, headless=bool(args.save))
 
     if args.save:
+        expected = expected_offsets(tb.ctx.channels)
         passed = bool(
             np.all(
-                np.abs(tb.check.offset_hz - OFFSETS_HZ)
-                <= float(tb.dut.output_ctx.rate) / tb.dut.port_spec("y0").shape[1]
+                np.abs(tb.check.offset_hz - expected)
+                <= float(tb.dut.output_ctx.rate) / tb.dut.port_spec("bands").shape[1]
             )
         )
-        print(f"{'PASS' if passed else 'FAIL'}: peak offsets {tb.check.offset_hz} Hz; expected {OFFSETS_HZ} Hz")
+        print(f"{'PASS' if passed else 'FAIL'}: peak offsets {tb.check.offset_hz} Hz; expected {expected} Hz")
         plotter.save(args.save)
         return 0 if passed else 1
 

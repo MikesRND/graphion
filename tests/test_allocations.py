@@ -1,10 +1,13 @@
 """Deterministic storage regressions, not machine-dependent timing thresholds."""
 
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
+from graphion import Array, Block, C, Ctx, In, N, Out
 from graphion.dsp.blocks import Gain
+from graphion.profile.numpy_frame import _channels, _storage
 from tests.allocation_helpers import (
     ALLOCATION_WORKLOADS,
     PEAK_ALLOWANCE_BYTES,
@@ -28,6 +31,54 @@ class AllocationTests(unittest.TestCase):
                     if cls.__name__ == "GainChain":
                         self.assertEqual(storage["forwarded_outputs_without_boundary_storage"], ["root.y"])
                         self.assertEqual(storage["bytes"], 2 * block.y.nbytes)
+
+    def test_ranged_gain_reuses_setup_views(self):
+        class Bank(Block):
+            x: Array = In(2 * C, N)
+
+            def build(self):
+                self.worker = self.child("worker", Gain())
+                self.connect(self, "x", self.worker, "x", channels=slice(C, 2 * C))
+
+        model = Bank()
+        model.setup(Ctx(rate=1, n=16384, channels=2))
+        model.x = np.ones((4, 16384))
+        reader, result = model.worker.x, model.worker.run()
+        check_storage_regression(model.worker.run, frame_bytes=result.nbytes)
+        self.assertIs(model.worker.x, reader)
+        self.assertIs(model.worker.run(), result)
+
+    def test_split_and_assembled_gains_use_one_buffer_across_runs(self):
+        class Bank(Block):
+            x: Array = In(2 * C, N)
+            y: Array = Out(2 * C, N)
+
+            def build(self):
+                self.a = self.child("a", Gain(gain=2.0))
+                self.b = self.child("b", Gain(gain=3.0))
+                entries = []
+                for i, stage in enumerate((self.a, self.b)):
+                    channels = slice(i * C, (i + 1) * C)
+                    self.connect(self, "x", stage, "x", channels=channels)
+                    entries.append((stage, "y", channels))
+                self.assemble_output("y", entries)
+
+            def process(self):
+                self.a.run()
+                self.b.run()
+
+        model = Bank()
+        with patch.object(_storage, "allocate", wraps=_storage.allocate) as allocate:
+            model.setup(Ctx(rate=1, n=16384, channels=2))
+            self.assertEqual(allocate.call_count, 1)
+            model.x = np.ones((4, 16384))
+            result = model.run()
+            with patch.object(_channels, "select", side_effect=AssertionError("run created a view")):
+                check_storage_regression(model.run, frame_bytes=result.nbytes)
+                self.assertIs(model.run(), result)
+            self.assertEqual(allocate.call_count, 1)
+        np.testing.assert_array_equal(result[:2], np.full((2, 16384), 2.0))
+        np.testing.assert_array_equal(result[2:], np.full((2, 16384), 3.0))
 
     def test_freed_temporary_is_detected_even_when_snapshot_is_empty(self):
         class AllocatingGain(Gain):

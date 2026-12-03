@@ -139,7 +139,7 @@ def _format(node: Node) -> str:
     return "<unbound Param>"
 
 
-def resolve(expression: Expression, values: Mapping[str, object], channels: int, n: int, label: str) -> int:
+def resolve(expression: Node, values: Mapping[str, object], channels: int, n: int, label: str) -> int:
     try:
         result = _evaluate(expression, values, channels, n)
     except ZeroDivisionError as exc:
