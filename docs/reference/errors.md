@@ -26,6 +26,11 @@ back is harmless, as required for augmented in-place operations.
 Shape/dtype mismatches between configured connection endpoints or supplied
 storage produce ShapeError/DtypeError failures.
 
+Recording a malformed channel slice or selecting from a scalar raises
+`WiringError`. A symbolic bound that resolves to a fractional or negative
+value, or yields an empty range, raises `SetupError`. A selection exceeding
+the source extent raises `ShapeError`.
+
 Numerical exceptions propagate unchanged. A failed run may have advanced
 state or partially overwritten outputs; there is no rollback. Every invoked hook failure requires successful Reset before further processing.
 A failed Reset also blocks processing. Pre-invocation rejections leave the called

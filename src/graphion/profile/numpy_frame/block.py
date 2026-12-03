@@ -23,8 +23,9 @@ from graphion.errors import (
     WiringError,
 )
 
-from . import _declarations, _dimensions
+from . import _channels, _declarations, _dimensions
 from . import _storage as arrays
+from ._channels import Rows
 from ._declarations import (
     MISSING,
     Array,
@@ -80,6 +81,41 @@ class _Connection:
     source_port: str
     destination_block: "Block"
     destination_port: str
+    source_channels: slice | None = None
+    destination_channels: slice | None = None
+
+    @property
+    def owner(self):
+        if self.destination_block.schema[self.destination_port].kind == "Out":
+            return self.destination_block
+        assert self.destination_block._parent is not None
+        return self.destination_block._parent
+
+    def label(self):
+        return (
+            f"{self.source_block._identity()}.{self.source_port} -> "
+            f"{self.destination_block._identity()}.{self.destination_port}"
+        )
+
+    def rows(self) -> Rows | None:
+        channels = self.source_channels
+        if channels is None:
+            return None
+        if self in self.owner._resolved_ranges:
+            return self.owner._resolved_ranges[self]
+        if _channels.symbolic(channels):
+            raise SetupError(f"{self.label()}: unresolved channel range")
+        return int(channels.start), int(channels.stop)
+
+
+@dataclass(frozen=True, slots=True)
+class PortSource:
+    """A terminal and its contribution in queried-port and terminal coordinates."""
+
+    block: "Block"
+    port: str
+    channels: Rows | None
+    source_channels: Rows | None
 
 
 @dataclass(slots=True)
@@ -246,6 +282,8 @@ class Block:
         self._children_view = MappingProxyType(self._children)
         self._connections = ()
         self._incoming = {}
+        self._resolved_ranges = {}
+        self._range_views = {}
         self._ctx = None
         self._in_build_hook = False
         self._in_setup_hook = False
@@ -297,7 +335,8 @@ class Block:
             raise SetupError("a registered child is built by its lifecycle root")
         if self._tree.built:
             return
-        for node, name, source, port in self._input_sources():
+        for node, name in self._inputs():
+            source, port = _follow_endpoint(self, node, name)
             if source is node and source.schema[port].kind == "Out":
                 raise WiringError(
                     f"{node._identity()}.{name}: connected input resolves to its own output writer "
@@ -371,15 +410,11 @@ class Block:
         for child in self._children.values():
             yield from child._walk()
 
-    def _input_sources(self) -> Iterator[tuple["Block", str, "Block", str]]:
-        # Build validation and whole-tree input binding both read endpoints
-        # here, through the same resolution as the public resolve_endpoint().
-        # Called on the lifecycle root, whose inputs have no recorded source.
+    def _inputs(self):
         for node in self._walk():
             for name, field in node.schema.items():
                 if field.kind == "In":
-                    source, port = _follow_endpoint(self, node, name)
-                    yield node, name, source, port
+                    yield node, name
 
     def child[B: Block](self, name: str, block: B) -> B:
         """Register a direct lifecycle child and return that child."""
@@ -411,7 +446,7 @@ class Block:
         self._children[name] = block
         return block
 
-    def connect(self, source_block, source_port, destination_block, destination_port):
+    def connect(self, source_block, source_port, destination_block, destination_port, *, channels: slice | None = None):
         """Record a connection between ports of the owner or its direct children."""
         if self._tree.failed:
             raise WiringError("cannot record connections after setup failure; construct a new tree")
@@ -440,7 +475,11 @@ class Block:
             raise WiringError(f"{destination_port}: destination already has an external input")
         if destination.kind == "Out" and destination_port in destination_block._supplied:
             raise StorageError(f"{destination_port}: a supplied output cannot be forwarded")
-        connection = _Connection(source_block, source_port, destination_block, destination_port)
+        if channels is not None:
+            _channels.validate(channels)
+            if not source.axes:
+                raise WiringError(f"{source_port}: cannot select channels of a scalar source")
+        connection = _Connection(source_block, source_port, destination_block, destination_port, channels)
         records = (*self._connections, connection)
         destination_block._incoming[destination_port] = connection
         self._connections = records
@@ -452,13 +491,19 @@ class Block:
             source, destination = edge.source_block, edge.destination_block
             source_shape, source_dtype = source._specs[edge.source_port]
             dest_shape, dest_dtype = destination._specs[edge.destination_port]
-            label = f"{source._identity()}.{edge.source_port} -> {destination._identity()}.{edge.destination_port}"
+            label = edge.label()
+            rows = edge.rows()
+            if rows is not None:
+                label += f" [{rows[0]}:{rows[1]}]"
+                _channels.check_bounds(rows, source_shape[0], label)
+                source_shape = (rows[1] - rows[0], *source_shape[1:])
             if source_shape != dest_shape:
                 raise ShapeError(f"{label}: connection shapes differ: {source_shape} != {dest_shape}")
             if source_dtype != dest_dtype:
                 raise DtypeError(f"{label}: connection dtypes differ: {source_dtype} != {dest_dtype}")
             if destination is self:
-                view = source._exports[edge.source_port]
+                terminal, port, selected = _storage_endpoint(self, self, edge.destination_port)
+                view = _channels.select(terminal._exports[port], selected, terminal._range_views)
                 self._values[edge.destination_port] = view
                 self._exports[edge.destination_port] = view
 
@@ -466,15 +511,21 @@ class Block:
         nodes = tuple(self._walk())
         bindings = []
         external = {}
-        for node, name, source, port in self._input_sources():
+        input_views = {}
+        for node, name in self._inputs():
+            source, port, rows = _storage_endpoint(self, node, name)
             if source.schema[port].kind == "Out":
                 view = source._exports[port]
             else:
                 key = (id(source), port)
                 if key not in external:
                     external[key] = (source, port, [])
-                external[key][2].append((node, name))
+                external[key][2].append((node, name, rows))
                 view = source._values.get(port, MISSING)
+            if view is not MISSING:
+                view = _channels.select(
+                    view, rows, source._range_views if source.schema[port].kind == "Out" else input_views
+                )
             bindings.append((node, name, view))
 
         writers = tuple(
@@ -555,10 +606,12 @@ class Block:
             arrays.validate_input_storage(value, label, self._tree.writers)
         view = arrays.readonly_view(value)
         # Commit only after all validation and view creation succeed.
+        readers = self._input_readers[name] if self._ready else ((self, name, None),)
+        cache = {}
+        bindings = [(reader, port, _channels.select(view, rows, cache)) for reader, port, rows in readers]
         self._input_raw[name] = value
-        readers = self._input_readers[name] if self._ready else ((self, name),)
-        for reader, port in readers:
-            reader._values[port] = view
+        for reader, port, selected in bindings:
+            reader._values[port] = selected
             reader._missing_inputs.discard(port)
             reader._refresh_calls()
 
@@ -643,6 +696,9 @@ class Block:
             if not isinstance(ctx, Ctx) or ctx.xp is not np:
                 raise SetupError("Graphion requires Ctx with xp=numpy")
             self._ctx = ctx
+            for edge in self._connections:
+                if edge.source_channels is not None:
+                    self._resolved_ranges[edge] = _channels.resolve(edge.source_channels, ctx, edge.label())
             if body is not None:
                 self._in_setup_hook = True
                 try:
@@ -867,6 +923,11 @@ def resolve_endpoint(root: Block, block: Block, port: str) -> tuple[Block, str]:
     or setup. Raise ``WiringError`` if ``block`` is not ``root`` or one of its
     descendants, or if ``port`` does not name an ``In`` or ``Out`` of ``block``.
     """
+    _validate_port(root, block, port)
+    return _follow_endpoint(root, block, port)
+
+
+def _validate_port(root, block, port):
     if not isinstance(block, Block):
         raise WiringError("block must be a Block in the selected subtree")
     ancestor = block
@@ -877,17 +938,58 @@ def resolve_endpoint(root: Block, block: Block, port: str) -> tuple[Block, str]:
     field = block.schema.get(port) if isinstance(port, str) else None
     if field is None or field.kind not in ("In", "Out"):
         raise WiringError(f"{block._identity()}: {port!r} does not name an In or Out declaration")
-    return _follow_endpoint(root, block, port)
+
+
+def _path(root, block, port):
+    # The selected root's inputs are external to this scope.
+    while port in block._incoming and not (block is root and block.schema[port].kind == "In"):
+        edge = block._incoming[port]
+        yield edge
+        block, port = edge.source_block, edge.source_port
 
 
 def _follow_endpoint(root: Block, block: Block, port: str) -> tuple[Block, str]:
-    # Inputs travel up boundary forwarding until an external slot or an
-    # output is reached. Outputs then travel down to their direct producer.
-    # Never follow the producer's inputs: signal feedback is caller-ordered.
-    # Every connection owned inside the subtree has both endpoints inside it,
-    # so the only edge leading out is one an ancestor recorded into an input
-    # of root. Stopping there keeps the terminal within the selected scope.
-    while port in block._incoming and not (block is root and block.schema[port].kind == "In"):
-        edge = block._incoming[port]
+    for edge in _path(root, block, port):
         block, port = edge.source_block, edge.source_port
     return block, port
+
+
+def _storage_endpoint(root, block, port, *, prove_bounds=False):
+    edges = list(_path(root, block, port))
+    if edges:
+        block, port = edges[-1].source_block, edges[-1].source_port
+    rows = None
+    width = _channels.extent(block, port) if prove_bounds else None
+    for edge in reversed(edges):
+        selected = edge.rows()
+        if selected is not None:
+            if prove_bounds:
+                _channels.check_bounds(selected, width, edge.label())
+            offset = rows[0] if rows is not None else 0
+            rows = (offset + selected[0], offset + selected[1])
+            width = selected[1] - selected[0]
+        if prove_bounds:
+            declared = _channels.extent(edge.destination_block, edge.destination_port)
+            if declared is not None:
+                width = declared
+    return block, port, rows
+
+
+def resolve_sources(root: Block, block: Block, port: str, *, channels: slice | None = None) -> tuple[PortSource, ...]:
+    """Return terminal producers in row order, optionally restricted to a literal leading-axis interval."""
+    _validate_port(root, block, port)
+    query = None
+    if channels is not None:
+        _channels.validate(channels, literal=True)
+        if not block.schema[port].axes:
+            raise WiringError(f"{port}: cannot select channels of a scalar port")
+        query = (int(channels.start), int(channels.stop))
+    terminal, name, rows = _storage_endpoint(root, block, port, prove_bounds=True)
+    if query is not None:
+        width = _channels.extent(block, port)
+        if width is None:
+            width = rows[1] - rows[0] if rows is not None else _channels.extent(terminal, name)
+        _channels.check_bounds(query, width, f"{block._identity()}.{port}")
+        offset = rows[0] if rows is not None else 0
+        rows = (offset + query[0], offset + query[1])
+    return (PortSource(terminal, name, query, rows),)

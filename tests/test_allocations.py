@@ -4,6 +4,7 @@ import unittest
 
 import numpy as np
 
+from graphion import Array, Block, C, Ctx, In, N
 from graphion.dsp.blocks import Gain
 from tests.allocation_helpers import (
     ALLOCATION_WORKLOADS,
@@ -28,6 +29,22 @@ class AllocationTests(unittest.TestCase):
                     if cls.__name__ == "GainChain":
                         self.assertEqual(storage["forwarded_outputs_without_boundary_storage"], ["root.y"])
                         self.assertEqual(storage["bytes"], 2 * block.y.nbytes)
+
+    def test_ranged_gain_reuses_setup_views(self):
+        class Bank(Block):
+            x: Array = In(2 * C, N)
+
+            def build(self):
+                self.worker = self.child("worker", Gain())
+                self.connect(self, "x", self.worker, "x", channels=slice(C, 2 * C))
+
+        model = Bank()
+        model.setup(Ctx(rate=1, n=16384, channels=2))
+        model.x = np.ones((4, 16384))
+        reader, result = model.worker.x, model.worker.run()
+        check_storage_regression(model.worker.run, frame_bytes=result.nbytes)
+        self.assertIs(model.worker.x, reader)
+        self.assertIs(model.worker.run(), result)
 
     def test_freed_temporary_is_detected_even_when_snapshot_is_empty(self):
         class AllocatingGain(Gain):

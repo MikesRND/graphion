@@ -87,7 +87,8 @@ tree itself; its root must already have built it. A successful build makes topol
    state. Then enter setup, validate the supported namespace and store ctx. A
    second setup attempt raises. A registered child must be built and is configured
    only within its parent's setup; only the lifecycle root performs tree finalization.
-2. Run the author's `setup(ctx)` body. It may compute coefficients and
+2. Resolve the recording owner's channel bounds using its stored ctx, then run
+   the author's `setup(ctx)` body. It may compute coefficients and
    axis sizes, and explicitly set up children with derived contexts.
 3. Resolve this block's declarations. Allocate its array State and each
    directly produced Out that has no supplied buffer. Validate supplied

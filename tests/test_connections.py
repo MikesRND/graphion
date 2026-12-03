@@ -24,10 +24,10 @@ from graphion import (
     UnavailablePortError,
     WiringError,
     resolve_endpoint,
+    resolve_sources,
     walk_blocks,
 )
 from graphion.profile.numpy_frame import _storage as arrays
-from graphion.profile.numpy_frame import block as block_module
 from tests.typing_helpers import misuse
 
 
@@ -542,19 +542,48 @@ class ConnectionTests(unittest.TestCase):
         with self.assertRaisesRegex(WiringError, "own output writer"):
             other.build()
 
-    def test_build_and_input_binding_share_the_public_resolution(self):
+    def test_bound_rows_agree_with_source_query(self):
+        class Four(Block):
+            y: Array = Out(4, N)
+
+        class Two(Block):
+            x: Array = In(2, N)
+
+        root = Block()
+        source = root.child("source", Four())
+        reader = root.child("reader", Two())
+        root.connect(source, "y", reader, "x", channels=slice(1, 3))
+        before = resolve_sources(root, reader, "x")
+        backing = np.arange(32.0).reshape(4, 8)[:, ::2]
+        source.bind_output("y", backing)
+        root.setup(context())
+        self.assertEqual(before, resolve_sources(root, reader, "x"))
+        (record,) = before
+        self.assertEqual(
+            (record.block, record.port, record.channels, record.source_channels), (source, "y", None, (1, 3))
+        )
+        self.assertTrue(np.shares_memory(reader.x, backing))
+        self.assertFalse(reader.x.flags.writeable)
+        source.y += 100
+        np.testing.assert_array_equal(reader.x, backing[1:3])
+
+    def test_selection_with_unknown_source_extent_requires_setup(self):
         root = Boundary()
         source = root.child("source", Source())
-        consumer = root.child("consumer", Scale())
-        root.connect(source, "y", consumer, "x")
-        follow = block_module._follow_endpoint
-        with patch.object(block_module, "_follow_endpoint", wraps=follow) as traced:
-            root.build()
-            self.assertIn(((root, consumer, "x"), {}), traced.call_args_list)
-            traced.reset_mock()
+        root.connect(source, "y", root, "y", channels=slice(0, 4))
+        for block, query in [(root, None), (source, slice(1, 2))]:
+            with self.assertRaisesRegex(SetupError, "unresolved leading extent"):
+                resolve_sources(root, block, "y", channels=query)
+        root.setup(context())
+        self.assertEqual(resolve_sources(root, root, "y")[0].source_channels, (0, 4))
+
+    def test_invalid_channel_declarations_are_atomic(self):
+        root = Boundary()
+        child = root.child("child", Scale())
+        for bad in (1, slice(True, 2), slice(-1, 2), slice(2, 2), slice(None, 2), slice(0, None), slice(0, 2, 1)):
+            with self.subTest(bad=bad), self.assertRaisesRegex(WiringError, "channel"):
+                root.connect(root, "x", child, "x", channels=misuse(bad))
+            self.assertEqual(root.connections, ())
+        root.connect(root, "x", child, "x", channels=slice(0, 5))
+        with self.assertRaisesRegex(ShapeError, "exceeds leading extent"):
             root.setup(context())
-            self.assertIn(((root, consumer, "x"), {}), traced.call_args_list)
-            traced.reset_mock()
-            self.assertEqual(resolve_endpoint(root, consumer, "x"), (source, "y"))
-            self.assertEqual(traced.call_args_list, [((root, consumer, "x"), {})])
-        self.assertTrue(np.shares_memory(consumer.x, source.y))

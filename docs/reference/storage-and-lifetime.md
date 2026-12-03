@@ -31,6 +31,12 @@
   even through several hierarchy boundaries. Only the direct producer's
   own Out attribute exposes writable storage.
 
+A leading-axis selection gives readers a cached read-only view. It shares
+storage for contiguous, transposed, stepped and reversed layouts. Readers of
+the same composed range on one terminal share a view object. Rebinding an
+external slot prepares one view per distinct range before switching any reader.
+Refilling the retained array reuses all views.
+
 An allocated output buffer is not necessarily initialized signal data.
 Its contents are unspecified until the producer has filled it. Consumers
 must be scheduled after the work that produces the values they need. The

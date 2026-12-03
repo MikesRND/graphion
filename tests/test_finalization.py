@@ -21,7 +21,7 @@ from graphion import (
 )
 from graphion.profile.numpy_frame import _storage as arrays
 from graphion.profile.numpy_frame import block as block_module
-from tests.test_connections import Scale, Source, context
+from tests.test_connections import Boundary, Scale, Source, context
 from tests.typing_helpers import misuse
 
 
@@ -64,6 +64,35 @@ def readers(model):
 
 
 class FinalizationTests(unittest.TestCase):
+    def test_nested_sliced_external_readers_switch_together(self):
+        class Bank(Block):
+            x: Array = In(8)
+
+        model = Bank()
+        outer = model.child("outer", Boundary())
+        inner = outer.child("inner", Scale())
+        same = model.child("same", Scale())
+        model.connect(model, "x", outer, "x", channels=slice(2, 6))
+        outer.connect(outer, "x", inner, "x", channels=slice(0, 4))
+        model.connect(model, "x", same, "x", channels=slice(2, 6))
+        model.setup(context())
+        for previous in (None, np.arange(16.0)[::2]):
+            if previous is not None:
+                model.x = previous
+            with self.assertRaisesRegex(ShapeError, "expected shape"):
+                model.x = np.ones(7)
+            for reader in (outer, inner, same):
+                if previous is None:
+                    with self.assertRaisesRegex(UnavailablePortError, "x"):
+                        _ = reader.x
+                else:
+                    self.assertIs(reader.x, same.x)
+                    np.testing.assert_array_equal(reader.x, previous[2:6])
+                    self.assertTrue(np.shares_memory(reader.x, previous))
+        model.x = np.full(8, 9.0)
+        self.assertIs(inner.x, same.x)
+        np.testing.assert_array_equal(inner.x, np.full(4, 9.0))
+
     def test_nested_fanout_reuses_input_view_and_producer_storage(self):
         model = Fanout()
         original = np.arange(4.0)

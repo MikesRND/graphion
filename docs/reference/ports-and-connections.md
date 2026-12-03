@@ -47,8 +47,16 @@ Ownership is given by the containing view; these runtime records are distinct
 from the serialized path records returned by `describe()`.
 
 Each destination has at most one source. A source may feed many
-destinations. Connections never sum, concatenate, slice or transform
-arrays implicitly; those operations belong in blocks.
+destinations. On any of the three patterns, `channels=slice(start, stop)`
+selects contiguous rows on the source's leading axis and preserves rank.
+Both ends are required. Bounds are non-negative integers or exact dimension
+expressions over `C` and `N` in the recording owner's context. The slice must
+have no step and resolve to a nonempty interval within the source. The
+destination must match its width, trailing dimensions and dtype exactly.
+Set up children with derived contexts when their channel counts differ.
+
+The record's `source_channels` and `destination_channels` hold the declared
+slices, or `None` for a whole port. Selection sets `source_channels`.
 
 A direct input-to-output pass-through is an ordinary block that calls
 `np.copyto(self.y, self.x, casting="no")` in `output(self)`. It writes its own output buffer
@@ -67,7 +75,7 @@ data. A rejected connection does not change existing connection records or bindi
 
 ### Forwarded outputs
 
-An output forwarding connection resolves to the direct producer's cached
+A whole-output forwarding connection resolves to the direct producer's cached
 read-only export during setup. The boundary allocates no additional data
 buffer or view, and execution does not copy or republish a result.
 

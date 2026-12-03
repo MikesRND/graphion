@@ -73,7 +73,7 @@ class DescriptionTests(unittest.TestCase):
                 "unresolved",
             },
         )
-        self.assertEqual(snapshot["schema_version"], 2)
+        self.assertEqual(snapshot["schema_version"], 3)
         self.assertEqual(snapshot["profile"], "python.numpy.frame")
         for block in snapshot["blocks"]:
             self.assertEqual(
@@ -131,11 +131,33 @@ class DescriptionTests(unittest.TestCase):
         for edge in snapshot["connections"]:
             self.assertEqual(set(edge), {"owner", "source", "destination"})
             for endpoint in (edge["source"], edge["destination"]):
-                self.assertEqual(set(endpoint), {"path", "port"})
+                self.assertEqual(set(endpoint), {"path", "port", "channels"})
         for fact in snapshot["unresolved"]:
             self.assertEqual(set(fact), {"path", "declaration", "fact", "reason"})
             self.assertIsInstance(fact["reason"], str)
             self.assertTrue(fact["reason"])
+
+    def test_symbolic_connection_bounds_follow_owner_setup(self):
+        class Rows(Block):
+            x: Array = In(C)
+
+        class Pair(Block):
+            x: Array = In(2)
+
+        model = Rows()
+        for name in ("a", "b"):
+            child = model.child(name, Pair())
+            model.connect(model, "x", child, "x", channels=slice(C / 2, C))
+        before = model.describe()
+        self.assertEqual([f["path"] for f in before["unresolved"] if f["fact"] == "channels"], ["root"])
+        bounds = before["connections"][0]["source"]["channels"]
+        self.assertEqual(bounds["stop"], {"kind": "symbol", "name": "C"})
+        self.assertEqual(bounds["start"]["operator"], "divide")
+        model.setup(context().replace(channels=4))
+        self.assertEqual(
+            model.describe()["connections"][0]["source"]["channels"],
+            {"start": {"kind": "resolved", "value": 2}, "stop": {"kind": "resolved", "value": 4}},
+        )
 
     def test_configured_gain_matches_reference_fixture_exactly(self):
         gain = Gain()
@@ -643,8 +665,8 @@ class Child(Parent): pass
             expected_edges.append(
                 {
                     "owner": owner,
-                    "source": {"path": source, "port": source_port},
-                    "destination": {"path": destination, "port": destination_port},
+                    "source": {"path": source, "port": source_port, "channels": None},
+                    "destination": {"path": destination, "port": destination_port, "channels": None},
                 }
             )
         self.assertEqual(snapshot["connections"], expected_edges)

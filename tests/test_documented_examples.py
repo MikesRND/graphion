@@ -116,7 +116,7 @@ class DocumentedExampleTests(unittest.TestCase):
         with module_with(source) as example:
             diagram = example.diagram
             self.assertEqual(diagram["topology"], "complete")
-            self.assertEqual(diagram["schema_version"], 2)
+            self.assertEqual(diagram["schema_version"], 3)
             for block in diagram["blocks"]:
                 self.assertIsNone(block["context"])
                 self.assertIsNone(block["storage"])

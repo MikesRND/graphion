@@ -78,8 +78,8 @@ class BerDiagram:
         from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 
         description = model.describe()
-        if description["schema_version"] != 2 or description["topology"] != "complete":
-            raise ValueError("BER diagram needs a complete schema-v2 model description")
+        if description["schema_version"] != 3 or description["topology"] != "complete":
+            raise ValueError("BER diagram needs a complete schema-v3 model description")
         blocks = description["blocks"][1:]
         paths = {block["path"] for block in blocks}
         optional = paths - self.POSITIONS.keys()

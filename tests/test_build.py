@@ -69,7 +69,7 @@ class BuildTests(unittest.TestCase):
         model.build()
         snapshot = model.describe()
         self.assertEqual(snapshot["topology"], "complete")
-        self.assertEqual(snapshot["schema_version"], 2)
+        self.assertEqual(snapshot["schema_version"], 3)
         for record in snapshot["blocks"]:
             self.assertIsNone(record["context"])
             self.assertIsNone(record["storage"])
