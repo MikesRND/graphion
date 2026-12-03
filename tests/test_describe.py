@@ -159,6 +159,27 @@ class DescriptionTests(unittest.TestCase):
             {"start": {"kind": "resolved", "value": 2}, "stop": {"kind": "resolved", "value": 4}},
         )
 
+    def test_assembly_describes_destination_bounds_and_producer_storage(self):
+        class Bank(Block):
+            y: Array = Out(2 * C, N)
+
+        model = Bank()
+        a, b = model.child("a", Gain()), model.child("b", Gain())
+        model.assemble_output("y", [(b, "y", slice(C, 2 * C)), (a, "y", slice(0, C))])
+        before = model.describe()
+        self.assertEqual([e["source"]["path"] for e in before["connections"]], ["root/b", "root/a"])
+        self.assertEqual(before["connections"][0]["destination"]["channels"]["start"], {"kind": "symbol", "name": "C"})
+        model.setup(context())
+        after = model.describe()
+        self.assertEqual(after["blocks"][0]["storage"]["y"], "assembled_output")
+        self.assertEqual([block["storage"]["y"] for block in after["blocks"][1:]], ["direct_output", "direct_output"])
+        for edge, rows in zip(after["connections"], [(2, 4), (0, 2)], strict=True):
+            self.assertIsNone(edge["source"]["channels"])
+            self.assertEqual(
+                edge["destination"]["channels"],
+                {"start": {"kind": "resolved", "value": rows[0]}, "stop": {"kind": "resolved", "value": rows[1]}},
+            )
+
     def test_configured_gain_matches_reference_fixture_exactly(self):
         gain = Gain()
         gain.setup(context())

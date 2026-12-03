@@ -52,15 +52,17 @@ Public `build()` commits the assembled tree without a context:
 1. Require the lifecycle root; calling `build()` on a registered child raises
    `SetupError`. Repeated root `build()` calls are no-ops after a successful build,
    including after a later setup failure.
-2. Walk the entire hierarchy and resolve each input's structural endpoint through
-   boundary forwarding. An input resolving to its own block's output writer raises
-   `WiringError`. Signal cycles between distinct writers remain valid.
+2. Trace assembly contributions through whole-output forwarding. Check for
+   duplicate placements and conflicting supplied storage. Resolve each input
+   through recorded connections. An input selecting its own block's output
+   rows raises `WiringError`. Checks requiring symbolic intervals finish
+   during setup. Signal cycles between distinct writers remain valid.
 3. Only after every check succeeds, freeze every owner still in phase `new` to
    phase `built`, then mark the shared tree status built.
 
 No author body runs. Build does not resolve interface dimensions or dtypes,
-allocate signal or State buffers, or initialize execution. Endpoint results are
-discarded; setup resolves them again when arrays exist. Build creates ordinary
+allocate signal or State buffers, or initialize execution. Build records producer placements. Setup resolves the final
+reader bindings when arrays exist. Build creates ordinary
 temporary Python objects, such as the hierarchy traversal generators.
 
 Build is atomic and rejection is nonfatal. Validation failure leaves all prior
@@ -87,13 +89,16 @@ tree itself; its root must already have built it. A successful build makes topol
    state. Then enter setup, validate the supported namespace and store ctx. A
    second setup attempt raises. A registered child must be built and is configured
    only within its parent's setup; only the lifecycle root performs tree finalization.
-2. Resolve the recording owner's channel bounds using its stored ctx, then run
-   the author's `setup(ctx)` body. It may compute coefficients and
+2. Resolve the recording owner's channel bounds using its stored ctx. Check
+   assembly tiling and each nested assembly's width, then run the author's `setup(ctx)` body. It may compute coefficients and
    axis sizes, and explicitly set up children with derived contexts.
 3. Resolve this block's declarations. Allocate its array State and each
    directly produced Out that has no supplied buffer. Validate supplied
    buffers instead of allocating replacements. Forwarded Outs allocate
-   no storage of their own.
+   no storage of their own. A placed producer takes writable rows in the
+   outermost assembly buffer. The first contributing producer to resolve its
+   Out allocates that buffer using the assembly width and its trailing shape
+   and dtype.
 4. Set up each remaining registered child with this block's ctx, in
    registration order. Registered children are configured as part of
    their parent's setup, not independently beforehand.
@@ -132,7 +137,7 @@ child Params does not require setup. If an axis reads unavailable child
 configuration, the `SetupError` identifies the unresolved axis and child,
 preserving the underlying cause. Unrelated exceptions raised by author axis
 properties propagate unchanged rather than being relabeled as missing child setup.
-There is no lazy allocation or setup-time execution of the numerical graph.
+All declared storage, including assembly buffers, is ready before processing begins.
 
 Setup runs once. Automatic build rejection occurs before setup begins and preserves
 the prior state. Once setup begins, failure makes the tree unusable; the topology
@@ -208,7 +213,7 @@ Processing hooks are ordinary author methods; callers use the framework
 ## Whole-tree finalization
 
 Locally configured children remain part of an unready tree. Root finalization
-resolves input forwarding to canonical external slots or direct producer exports
+resolves input forwarding to canonical external slots or cached direct or assembled exports
 after all local setup finishes, using the topology fixed by build. Unbound
 canonical external slots remain legal at setup and required before a consuming
 Phase. A consumer checks the slots feeding that Phase's dependencies; it does not
@@ -217,8 +222,9 @@ require unused siblings' external inputs to be bound merely to run that consumer
 Building the final input bindings must not depend on sibling registration order.
 A signal cycle with distinct writers is valid: endpoint resolution stops at
 producer output storage and does not recursively follow that producer's inputs.
-[`resolve_endpoint()`](introspection.md#topology-queries) exposes the same
-resolution for inspection.
+Binding and [source inspection](introspection.md#topology-queries) follow the
+same recorded edges. Binding stops at an assembled export. Inspection can
+continue through it to the producers of individual rows.
 Output forwarding itself travels upward through the hierarchy and has no signal
 cycle.
 

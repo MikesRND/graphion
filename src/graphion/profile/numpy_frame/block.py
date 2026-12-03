@@ -23,9 +23,8 @@ from graphion.errors import (
     WiringError,
 )
 
-from . import _channels, _declarations, _dimensions
+from . import _assembly, _channels, _declarations, _dimensions, _wiring
 from . import _storage as arrays
-from ._channels import Rows
 from ._declarations import (
     MISSING,
     Array,
@@ -42,6 +41,7 @@ from ._declarations import (
     _Field,
 )
 from ._dependencies import _INPUT_DEPENDENCIES_ATTR
+from ._wiring import PortSource
 from .context import Ctx
 from .spec import PortSpec
 
@@ -53,6 +53,7 @@ _FRAMEWORK_OWNED_NAMES = frozenset(
         "run_output",
         "run_update",
         "bind_output",
+        "assemble_output",
         "schema",
         "ctx",
         "child",
@@ -73,49 +74,6 @@ class _TreeStatus:
     ready: bool = False
     failed: bool = False
     writers: tuple = ()
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class _Connection:
-    source_block: "Block"
-    source_port: str
-    destination_block: "Block"
-    destination_port: str
-    source_channels: slice | None = None
-    destination_channels: slice | None = None
-
-    @property
-    def owner(self):
-        if self.destination_block.schema[self.destination_port].kind == "Out":
-            return self.destination_block
-        assert self.destination_block._parent is not None
-        return self.destination_block._parent
-
-    def label(self):
-        return (
-            f"{self.source_block._identity()}.{self.source_port} -> "
-            f"{self.destination_block._identity()}.{self.destination_port}"
-        )
-
-    def rows(self) -> Rows | None:
-        channels = self.source_channels
-        if channels is None:
-            return None
-        if self in self.owner._resolved_ranges:
-            return self.owner._resolved_ranges[self]
-        if _channels.symbolic(channels):
-            raise SetupError(f"{self.label()}: unresolved channel range")
-        return int(channels.start), int(channels.stop)
-
-
-@dataclass(frozen=True, slots=True)
-class PortSource:
-    """A terminal and its contribution in queried-port and terminal coordinates."""
-
-    block: "Block"
-    port: str
-    channels: Rows | None
-    source_channels: Rows | None
 
 
 @dataclass(slots=True)
@@ -284,6 +242,8 @@ class Block:
         self._incoming = {}
         self._resolved_ranges = {}
         self._range_views = {}
+        self._placements = {}
+        self._layouts = {}
         self._ctx = None
         self._in_build_hook = False
         self._in_setup_hook = False
@@ -335,14 +295,11 @@ class Block:
             raise SetupError("a registered child is built by its lifecycle root")
         if self._tree.built:
             return
-        for node, name in self._inputs():
-            source, port = _follow_endpoint(self, node, name)
-            if source is node and source.schema[port].kind == "Out":
-                raise WiringError(
-                    f"{node._identity()}.{name}: connected input resolves to its own output writer "
-                    f"{source._identity()}.{port}"
-                )
-        # Commit only after every structural endpoint has been validated.
+        placements = _assembly.placements(self)
+        self._check_self_wiring(building=True)
+        # A rejected enclosing build must preserve the placements of an adopted subtree.
+        for source, port, edge in placements:
+            source._placements[port] = edge
         for node in self._walk():
             if node._phase == "new":
                 node._phase = "built"
@@ -416,6 +373,15 @@ class Block:
                 if field.kind == "In":
                     yield node, name
 
+    def _check_self_wiring(self, *, building):
+        for node, name in self._inputs():
+            for record in _wiring.sources(self, node, name, building=building):
+                if record.block is node and node.schema[record.port].kind == "Out":
+                    raise WiringError(
+                        f"{node._identity()}.{name}: connected input resolves to its own output writer "
+                        f"{node._identity()}.{record.port}"
+                    )
+
     def child[B: Block](self, name: str, block: B) -> B:
         """Register a direct lifecycle child and return that child."""
         if self._tree.failed:
@@ -479,10 +445,72 @@ class Block:
             _channels.validate(channels)
             if not source.axes:
                 raise WiringError(f"{source_port}: cannot select channels of a scalar source")
-        connection = _Connection(source_block, source_port, destination_block, destination_port, channels)
+        connection = _wiring.Connection(source_block, source_port, destination_block, destination_port, channels)
         records = (*self._connections, connection)
-        destination_block._incoming[destination_port] = connection
+        destination_block._incoming[destination_port] = (connection,)
         self._connections = records
+
+    def assemble_output(self, name: str, contributions):
+        """Place whole direct-child outputs in disjoint leading-axis ranges of a boundary Out."""
+        if self._tree.failed or self._phase != "new":
+            raise WiringError("record assembly before build")
+        field = self.schema.get(name) if isinstance(name, str) else None
+        if field is None or field.kind != "Out" or not field.axes:
+            raise WiringError(f"{name!r}: assembly needs a boundary Out with a leading axis")
+        if name in self._incoming or name in self._supplied:
+            raise WiringError(f"{name}: assembled output already has a source or supplied storage")
+        edges = []
+        seen = set()
+        try:
+            items = iter(contributions)
+        except TypeError as exc:
+            raise WiringError(f"{name}: expected a sequence of contributions") from exc
+        for item in items:
+            try:
+                child, port, channels = item
+            except (TypeError, ValueError) as exc:
+                raise WiringError(f"{name}: expected a (child, port, slice) contribution") from exc
+            if not isinstance(child, Block) or child._parent is not self:
+                raise WiringError(f"{name}: assembly requires a direct child")
+            source = child.schema.get(port) if isinstance(port, str) else None
+            if source is None or source.kind != "Out" or not source.axes:
+                raise WiringError(f"{port!r}: contribution needs a child Out with a leading axis")
+            if (id(child), port) in seen:
+                raise WiringError(f"{port}: duplicate contribution")
+            if port in child._supplied:
+                raise StorageError(f"{port}: placed output already has supplied storage")
+            _channels.validate(channels)
+            edges.append(_wiring.Connection(child, port, self, name, destination_channels=channels))
+            seen.add((id(child), port))
+        if not edges:
+            raise WiringError(f"{name}: assembly requires at least one contribution")
+        if all(not _channels.symbolic(edge.destination_channels) for edge in edges):
+            _channels.tiled_width((edge.rows() for edge in edges), name, WiringError)
+        self._incoming[name] = tuple(edges)
+        self._connections = (*self._connections, *edges)
+
+    def _contributions(self, port):
+        edges = self._incoming.get(port, ())
+        return edges if edges and edges[0].destination_channels is not None else ()
+
+    def _placed_layout(self, name):
+        edge = self._placements[name]
+        return edge.owner._layouts[edge.destination_port].contribution(edge)
+
+    def _resolve_channels(self, ctx):
+        for edge in self._connections:
+            channels = edge.channels
+            if channels is not None:
+                self._resolved_ranges[edge] = _channels.resolve(channels, ctx, edge.label())
+        for name in self._incoming:
+            if edges := self._contributions(name):
+                width = _channels.tiled_width((edge.rows() for edge in edges), name, SetupError)
+                if name in self._placements:
+                    layout = self._placed_layout(name)
+                    layout.check_width(width, name)
+                else:
+                    layout = _assembly.Layout(_assembly.Buffer(width), 0, width)
+                self._layouts[name] = layout
 
     def _configure_connections(self):
         # Every direct child's declarations are now resolved. Input forwarding
@@ -495,25 +523,33 @@ class Block:
             rows = edge.rows()
             if rows is not None:
                 label += f" [{rows[0]}:{rows[1]}]"
-                _channels.check_bounds(rows, source_shape[0], label)
-                source_shape = (rows[1] - rows[0], *source_shape[1:])
+                if edge.destination_channels is not None:
+                    self._layouts[edge.destination_port].check_width(dest_shape[0], label)
+                    dest_shape = (rows[1] - rows[0], *dest_shape[1:])
+                else:
+                    _channels.check_bounds(rows, source_shape[0], label)
+                    source_shape = (rows[1] - rows[0], *source_shape[1:])
             if source_shape != dest_shape:
                 raise ShapeError(f"{label}: connection shapes differ: {source_shape} != {dest_shape}")
             if source_dtype != dest_dtype:
                 raise DtypeError(f"{label}: connection dtypes differ: {source_dtype} != {dest_dtype}")
-            if destination is self:
-                terminal, port, selected = _storage_endpoint(self, self, edge.destination_port)
+            if destination is self and edge.destination_channels is None:
+                terminal, port, selected = _wiring.storage_endpoint(self, self, edge.destination_port)
                 view = _channels.select(terminal._exports[port], selected, terminal._range_views)
                 self._values[edge.destination_port] = view
                 self._exports[edge.destination_port] = view
 
+        for name, layout in self._layouts.items():
+            self._values[name] = self._exports[name] = layout.export()
+
     def _finalize_tree(self):
+        self._check_self_wiring(building=False)
         nodes = tuple(self._walk())
         bindings = []
         external = {}
         input_views = {}
         for node, name in self._inputs():
-            source, port, rows = _storage_endpoint(self, node, name)
+            source, port, rows = _wiring.storage_endpoint(self, node, name)
             if source.schema[port].kind == "Out":
                 view = source._exports[port]
             else:
@@ -622,6 +658,8 @@ class Block:
             raise StorageError(f"{name}: not an output")
         if not self._unconfigured and not self._in_setup_hook:
             raise StorageError(f"{name}: output storage must be supplied before allocation")
+        if name in self._placements or self._contributions(name):
+            raise StorageError(f"{name}: cannot supply storage for a placed or assembled output")
         if name in self._incoming:
             raise StorageError(f"{name}: bind storage to the direct producer, not a forwarded output")
         arrays.require_array(array, name)
@@ -696,9 +734,7 @@ class Block:
             if not isinstance(ctx, Ctx) or ctx.xp is not np:
                 raise SetupError("Graphion requires Ctx with xp=numpy")
             self._ctx = ctx
-            for edge in self._connections:
-                if edge.source_channels is not None:
-                    self._resolved_ranges[edge] = _channels.resolve(edge.source_channels, ctx, edge.label())
+            self._resolve_channels(ctx)
             if body is not None:
                 self._in_setup_hook = True
                 try:
@@ -723,7 +759,12 @@ class Block:
                 if declaration.kind == "Out" and name in self._incoming:
                     continue
                 supplied = name in self._supplied
-                if supplied:
+                if name in self._placements:
+                    edge = self._placements[name]
+                    if supplied:
+                        raise StorageError(f"{edge.label()}: placed output already has supplied storage")
+                    array = self._placed_layout(name).writer(shape, dtype, edge.label())
+                elif supplied:
                     array = self._supplied[name]
                     arrays.validate(array, shape, dtype, name, writable=True)
                     arrays.validate_output_layout(array, name)
@@ -921,10 +962,12 @@ def resolve_endpoint(root: Block, block: Block, port: str) -> tuple[Block, str]:
 
     Resolution reads the connections recorded so far and does not require build
     or setup. Raise ``WiringError`` if ``block`` is not ``root`` or one of its
-    descendants, or if ``port`` does not name an ``In`` or ``Out`` of ``block``.
+    descendants, if ``port`` does not name an ``In`` or ``Out`` of ``block``,
+    or if the path crosses an assembled output. Use ``resolve_sources()``
+    for the contributing rows of an assembled output.
     """
     _validate_port(root, block, port)
-    return _follow_endpoint(root, block, port)
+    return _wiring.follow_endpoint(root, block, port)
 
 
 def _validate_port(root, block, port):
@@ -940,41 +983,6 @@ def _validate_port(root, block, port):
         raise WiringError(f"{block._identity()}: {port!r} does not name an In or Out declaration")
 
 
-def _path(root, block, port):
-    # The selected root's inputs are external to this scope.
-    while port in block._incoming and not (block is root and block.schema[port].kind == "In"):
-        edge = block._incoming[port]
-        yield edge
-        block, port = edge.source_block, edge.source_port
-
-
-def _follow_endpoint(root: Block, block: Block, port: str) -> tuple[Block, str]:
-    for edge in _path(root, block, port):
-        block, port = edge.source_block, edge.source_port
-    return block, port
-
-
-def _storage_endpoint(root, block, port, *, prove_bounds=False):
-    edges = list(_path(root, block, port))
-    if edges:
-        block, port = edges[-1].source_block, edges[-1].source_port
-    rows = None
-    width = _channels.extent(block, port) if prove_bounds else None
-    for edge in reversed(edges):
-        selected = edge.rows()
-        if selected is not None:
-            if prove_bounds:
-                _channels.check_bounds(selected, width, edge.label())
-            offset = rows[0] if rows is not None else 0
-            rows = (offset + selected[0], offset + selected[1])
-            width = selected[1] - selected[0]
-        if prove_bounds:
-            declared = _channels.extent(edge.destination_block, edge.destination_port)
-            if declared is not None:
-                width = declared
-    return block, port, rows
-
-
 def resolve_sources(root: Block, block: Block, port: str, *, channels: slice | None = None) -> tuple[PortSource, ...]:
     """Return terminal producers in row order, optionally restricted to a literal leading-axis interval."""
     _validate_port(root, block, port)
@@ -984,12 +992,4 @@ def resolve_sources(root: Block, block: Block, port: str, *, channels: slice | N
         if not block.schema[port].axes:
             raise WiringError(f"{port}: cannot select channels of a scalar port")
         query = (int(channels.start), int(channels.stop))
-    terminal, name, rows = _storage_endpoint(root, block, port, prove_bounds=True)
-    if query is not None:
-        width = _channels.extent(block, port)
-        if width is None:
-            width = rows[1] - rows[0] if rows is not None else _channels.extent(terminal, name)
-        _channels.check_bounds(query, width, f"{block._identity()}.{port}")
-        offset = rows[0] if rows is not None else 0
-        rows = (offset + query[0], offset + query[1])
-    return (PortSource(terminal, name, query, rows),)
+    return tuple(_wiring.sources(root, block, port, query, query, prove_bounds=True))

@@ -69,10 +69,9 @@ explicit reset calls can read the configured specs.
 
 ### Topology queries
 
-`walk_blocks` and `resolve_endpoint` are exported from `graphion` and
-`graphion.profile.numpy_frame`. Both read the hierarchy and connections recorded
-so far, so they work before build and setup, and neither allocates arrays,
-evaluates axes or invokes block hooks. The selected `root` may be any block; its
+`walk_blocks`, `resolve_endpoint` and `resolve_sources` are exported from `graphion` and
+`graphion.profile.numpy_frame`. These functions read recorded topology without allocating arrays,
+evaluating axes or invoking block hooks. The selected `root` may be any block; its
 subtree is queried as though it were the described block.
 
 `walk_blocks(root)` yields `(path, block)` pairs in registration preorder,
@@ -118,7 +117,14 @@ queried port and its `source_channels` are coordinates on the terminal.
 For example, querying rows 1 through 2 of an input connected to producer rows
 4 through 7 returns `channels=(1, 3)` and `source_channels=(5, 7)`.
 
-A whole-port path needs no configured shapes. A selection needs a known
+A path crossing an assembled Out raises `WiringError` in `resolve_endpoint()`,
+including when a selection lands entirely within one contribution.
+`resolve_sources()` follows nested contributions and clips each result to the
+query. For example, when two producers each supply two rows, querying
+`bands[1:3]` reports contributions at `(1, 2)` and `(2, 3)`. A two-row
+input wired to that same slice reports them at `(0, 1)` and `(1, 2)`.
+
+A path without assembly or selections needs no configured shapes. A selection needs a known
 leading extent, from a literal declaration, a locally resolved spec or a
 selection already proven in bounds. Symbolic bounds need their recording
 owner's context. An unresolved mapping or extent raises `SetupError`.

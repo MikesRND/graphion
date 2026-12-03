@@ -70,7 +70,11 @@ let State break a feedback cycle without making Ports carry history.
 The NumPy Implementation Profile uses fixed output storage, private history,
 borrowed input views and cached result views. This permits allocation-conscious
 kernels without requiring different interfaces from convenient allocating expressions. Hierarchy
-forwarding adds no signal buffer. Retention remains an explicit copy or private
+forwarding adds no signal buffer. Leading-axis selections preserve rank and
+share the source storage. An explicit assembly places whole child outputs in
+disjoint rows of one boundary buffer. Each recorded range identifies its
+producer for inspection and for binding. Stepped selections and selections
+along a sample axis other than the leading axis require an ordinary block. Retention remains an explicit copy or private
 history update.
 
 Read-only views catch accidental writes; they are not security barriers or

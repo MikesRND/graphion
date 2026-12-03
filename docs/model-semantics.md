@@ -98,6 +98,13 @@ processing code. Transformations require explicit authorization and MUST preserv
 the contracted behavior. Boundary forwarding MUST preserve the Direct Producer
 and Output lifetime and MUST NOT add history.
 
+**Proposed S4 amendment.** When an Implementation Profile supports assembling
+an Output, each terminal
+range MUST preserve its Direct Producer. One declared contribution MAY contain
+ranges from several Direct Producers. For example, if a Child assembles ranges
+from two Children and a parent places that Output within a larger Output, the
+two original Direct Producers remain responsible for their respective ranges.
+
 ### S5 Input dependencies
 
 The Implementation Profile MUST specify how Input Dependencies are declared.

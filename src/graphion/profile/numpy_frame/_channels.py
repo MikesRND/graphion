@@ -67,10 +67,19 @@ def check_bounds(rows, width, label):
 
 
 def select(view, rows, cache):
-    if rows is None:
+    if rows is None or rows == (0, view.shape[0]):
         return view
     # Cache by export identity as well as interval: a cache can serve several ports.
     key = (id(view), rows)
     if key not in cache:
         cache[key] = view[slice(*rows)]
     return cache[key]
+
+
+def tiled_width(intervals, name, error):
+    width = 0
+    for start, stop in sorted(intervals):
+        if start != width:
+            raise error(f"{name}: assembled channel ranges must tile from zero without gaps or overlaps")
+        width = stop
+    return width

@@ -139,7 +139,9 @@ def _storage(block):
         if field.kind == "In":
             roles[name] = "connected_input" if name in block._incoming else "external_input"
         elif field.kind == "Out":
-            if name in block._incoming:
+            if block._contributions(name):
+                roles[name] = "assembled_output"
+            elif name in block._incoming:
                 roles[name] = "forwarded_output"
             elif name in block._supplied:
                 roles[name] = "supplied_output"

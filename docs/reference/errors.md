@@ -31,6 +31,13 @@ Recording a malformed channel slice or selecting from a scalar raises
 value, or yields an empty range, raises `SetupError`. A selection exceeding
 the source extent raises `ShapeError`.
 
+Assembly rejects empty contributions, scalar ports, duplicate placements,
+ranged forwarding, invalid literal tiling and reads of a producer's own
+rows with `WiringError`. Symbolic tiling failures raise `SetupError`.
+Mismatched widths or trailing dimensions raise `ShapeError`, and mismatched
+dtypes raise `DtypeError`. Placed producers with supplied storage raise
+`StorageError`.
+
 Numerical exceptions propagate unchanged. A failed run may have advanced
 state or partially overwritten outputs; there is no rollback. Every invoked hook failure requires successful Reset before further processing.
 A failed Reset also blocks processing. Pre-invocation rejections leave the called

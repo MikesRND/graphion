@@ -10,6 +10,7 @@ from graphion import (
     Array,
     Block,
     BlockError,
+    C,
     Control,
     Ctx,
     DtypeError,
@@ -497,14 +498,16 @@ class ConnectionTests(unittest.TestCase):
                 self.assertEqual(resolve_endpoint(tb.dut, tune, "x"), (tb.dut, "x"))
                 self.assertEqual(resolve_endpoint(tb.dut.ddc0, tune, "x"), (tb.dut.ddc0, "x"))
                 self.assertEqual(tb.dut.ddc0.schema["x"].kind, "In")
-                self.assertEqual(resolve_endpoint(tb, tb.scope0, "x"), (tb.dut.ddc0.fir, "y"))
+                with self.assertRaisesRegex(WiringError, "assembled output.*resolve_sources"):
+                    resolve_endpoint(tb, tb.scope0, "x")
         # Runtime bindings agree with the public query for every input in the tree.
         tb.run()
         for _, block in walk_blocks(tb):
             for name, field in block.schema.items():
                 if field.kind == "In":
                     with self.subTest(block=block._identity(), port=name):
-                        terminal, port = resolve_endpoint(tb, block, name)
+                        (record,) = resolve_sources(tb, block, name)
+                        terminal, port = record.block, record.port
                         self.assertEqual(terminal.schema[port].kind, "Out")
                         self.assertTrue(np.shares_memory(getattr(block, name), getattr(terminal, port)))
 
@@ -587,3 +590,153 @@ class ConnectionTests(unittest.TestCase):
         root.connect(root, "x", child, "x", channels=slice(0, 5))
         with self.assertRaisesRegex(ShapeError, "exceeds leading extent"):
             root.setup(context())
+
+    def test_assembly_recording_validates_before_publishing_any_edge(self):
+        class Scalar(Block):
+            y: Array = Out()
+
+        model = Boundary()
+        a, b = model.child("a", Source()), model.child("b", Source())
+        scalar = model.child("scalar", Scalar())
+        first = (a, "y", slice(0, 2))
+        for entries, message in [
+            ([], "at least one"),
+            ([first, (b, "y", slice(3, 4))], "tile"),
+            ([first, (b, "y", slice(1, 4))], "tile"),
+            ([first, (scalar, "y", slice(2, 3))], "leading axis"),
+            ([first, (a, "y", slice(2, 4))], "duplicate"),
+            ([first, (Source(), "y", slice(2, 4))], "direct child"),
+        ]:
+            with self.subTest(message=message), self.assertRaisesRegex(WiringError, message):
+                model.assemble_output("y", misuse(entries))
+            self.assertEqual(model.connections, ())
+        with self.assertRaisesRegex(WiringError, "scalar source"):
+            model.connect(scalar, "y", model, "y", channels=misuse(slice(0, 1)))
+        model.assemble_output("y", [(b, "y", slice(2, 4)), first])
+        self.assertEqual([e.source_block for e in model.connections], [b, a])
+        with self.assertRaisesRegex(WiringError, "already has a source"):
+            model.connect(a, "y", model, "y")
+        with self.assertRaisesRegex(WiringError, "already has a source"):
+            model.assemble_output("y", [first])
+
+    def test_literal_queries_need_proven_extents_through_selections(self):
+        class Producer(Block):
+            y: Array = Out(5, N)
+
+        class Relay(Block):
+            y: Array = Out(C, N)
+
+        for source, known in [(Producer(), True), (Relay(), False)]:
+            root = Block()
+            relay = root.child("relay", Relay())
+            producer = relay.child("producer", source)
+            relay.connect(producer, "y", relay, "y", channels=slice(1, 4))
+            if known:
+                (record,) = resolve_sources(root, relay, "y", channels=slice(1, 2))
+                self.assertEqual((record.block, record.source_channels), (source, (2, 3)))
+                with self.assertRaisesRegex(ShapeError, "exceeds leading extent"):
+                    resolve_sources(root, relay, "y", channels=misuse(slice(1, 4)))
+            else:
+                with self.assertRaisesRegex(SetupError, "unresolved leading extent"):
+                    resolve_sources(root, relay, "y", channels=slice(0, 1))
+
+    def test_symbolic_bounds_reject_param_references_at_recording(self):
+        class Counts(Block):
+            rows: int = Param(default=2)
+            x: Array = In(4)
+
+        root = Counts()
+        reader = root.child("reader", Scale())
+        with self.assertRaisesRegex(WiringError, "over C and N"):
+            root.connect(root, "x", reader, "x", channels=misuse(slice(0, C * Counts.rows)))
+        self.assertEqual(root.connections, ())
+
+    def test_assembly_width_and_symbolic_tiling(self):
+        for second_start in (C, 3 * C):
+            model = Boundary()
+            a, b = model.child("a", Source()), model.child("b", Source())
+            model.assemble_output("y", [(a, "y", slice(0, 2)), (b, "y", slice(second_start, 4))])
+            model.build()
+            with self.assertRaisesRegex(SetupError, "tile from zero"):
+                model.setup(context())
+
+        class Five(Block):
+            y: Array = Out(5)
+
+        model = Five()
+        child = model.child("child", Source())
+        model.assemble_output("y", [(child, "y", slice(0, 4))])
+        with self.assertRaisesRegex(ShapeError, "leading size 5"):
+            model.setup(context())
+
+    def test_build_rejects_ranged_forwarding_and_duplicate_placements(self):
+        class TwoOut(Block):
+            a: Array = Out(4)
+            b: Array = Out(4)
+
+        for selection, message in [(slice(0, 4), "whole output"), (None, "placed twice")]:
+            model = Boundary()
+            relay = model.child("relay", TwoOut())
+            child = relay.child("source", Source())
+            relay.connect(child, "y", relay, "a", channels=selection)
+            relay.connect(child, "y", relay, "b")
+            model.assemble_output("y", [(relay, "a", slice(0, 4)), (relay, "b", slice(4, 8))])
+            with self.assertRaisesRegex(WiringError, message):
+                model.build()
+            self.assertEqual(model.describe()["topology"], "open")
+
+    def test_symbolic_selection_uses_recording_owner_and_rejects_inexact_bounds(self):
+        class Select(Block):
+            x: Array = In(4, N)
+            y: Array = Out(C, N)
+
+            def build(self):
+                self.worker = self.child("worker", Worker())
+                self.connect(self, "x", self.worker, "x", channels=slice(C, 2 * C))
+                self.connect(self.worker, "y", self, "y", channels=slice(C, 2 * C))
+
+            def setup(self, ctx):
+                self.worker.setup(ctx.replace(channels=1))
+
+        class Worker(Block):
+            x: Array = In(2 * C, N)
+            y: Array = Out(4 * C, N)
+
+        root = Select()
+        root.setup(context().replace(channels=2))
+        root.x = np.arange(16.0).reshape(4, 4)
+        root.worker.y[...] = root.x
+        np.testing.assert_array_equal(root.worker.x, root.x[2:])
+        np.testing.assert_array_equal(root.y, root.x[2:])
+
+        for bad, message in [(slice(0, C / 2), "non-negative integer"), (slice(C, C), "nonempty")]:
+            model = Boundary()
+            leaf = model.child("leaf", Scale())
+            model.connect(model, "x", leaf, "x", channels=bad)
+            with self.assertRaisesRegex(SetupError, "root.*" + message):
+                model.setup(context())
+
+    def test_selection_composes_across_ranged_output_forwarding(self):
+        class Relay(Block):
+            y: Array = Out(3, N)
+
+        class Producer(Block):
+            y: Array = Out(5, N)
+
+        class Reader(Block):
+            x: Array = In(1, N)
+
+        root = Block()
+        relay = root.child("relay", Relay())
+        writer = relay.child("writer", Producer())
+        reader = root.child("reader", Reader())
+        relay.connect(writer, "y", relay, "y", channels=slice(2, 5))
+        root.connect(relay, "y", reader, "x", channels=slice(1, 2))
+        (record,) = resolve_sources(root, reader, "x")
+        self.assertEqual((record.block, record.source_channels), (writer, (3, 4)))
+        backing = np.arange(20.0).reshape(4, 5).T[::-1]
+        writer.bind_output("y", backing)
+        root.setup(context())
+        self.assertTrue(np.shares_memory(reader.x, backing))
+        self.assertFalse(relay.y.flags.writeable)
+        np.testing.assert_array_equal(reader.x, backing[3:4])

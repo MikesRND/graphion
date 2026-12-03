@@ -237,6 +237,7 @@ class LifecycleMixinTests(unittest.TestCase):
             "run_output",
             "run_update",
             "bind_output",
+            "assemble_output",
             "schema",
             "ctx",
             "child",
