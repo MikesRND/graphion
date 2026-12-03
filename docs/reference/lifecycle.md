@@ -55,8 +55,23 @@ Public `build()` commits the assembled tree without a context:
 2. Trace assembly contributions through whole-output forwarding. Check for
    duplicate placements and conflicting supplied storage. Resolve each input
    through recorded connections. An input selecting its own block's output
-   rows raises `WiringError`. Checks requiring symbolic intervals finish
-   during setup. Signal cycles between distinct writers remain valid.
+   rows raises `WiringError`. Build rejects it in these cases, using only the
+   recorded ranges and no arithmetic on symbolic bounds:
+   - The input's path crosses no assembled Out, so every valid selection on it
+     reads the same producer.
+   - A whole read of an assembled Out reaches every contribution, and an exact
+     partial read reaches every known slot it overlaps. Either proves a
+     self-read when one of those slots leads to that block, even if other
+     blocks also contribute.
+   - A literal selection nearer the storage bounds the rows an unresolved
+     selection leaves unknown, and a known slot holding every row in that bound
+     leads to that block.
+   - Every slot the read could reach, because its range overlaps the known or
+     bounded rows or is unresolved, leads to that block.
+
+   Build infers nothing further. Setup checks every input again once all
+   ranges resolve and is the definitive check. Signal cycles between distinct
+   writers remain valid.
 3. Only after every check succeeds, freeze every owner still in phase `new` to
    phase `built`, then mark the shared tree status built.
 

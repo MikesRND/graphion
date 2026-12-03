@@ -34,8 +34,9 @@ caller-supplied slice outside the queried port raises `WiringError`, and an
 unknown extent needed to check the bounds raises `SetupError`.
 
 Assembly rejects empty contributions, scalar ports, duplicate placements,
-ranged forwarding, invalid literal tiling and reads of a producer's own
-rows with `WiringError`. Symbolic tiling failures raise `SetupError`.
+ranged forwarding, invalid literal tiling, overlapping literal ranges beside
+symbolic ones and reads of a producer's own rows with `WiringError`. Gaps and
+overlaps that depend on symbolic ranges raise `SetupError`.
 Mismatched widths or trailing dimensions raise `ShapeError`, and mismatched
 dtypes raise `DtypeError`. Placed producers with supplied storage raise
 `StorageError`.

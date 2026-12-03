@@ -83,3 +83,11 @@ def tiled_width(intervals, name, error):
             raise error(f"{name}: assembled channel ranges must tile from zero without gaps or overlaps")
         width = stop
     return width
+
+
+def check_disjoint(intervals, name, error):
+    end = 0
+    for start, stop in sorted(intervals):
+        if start < end:
+            raise error(f"{name}: assembled channel ranges must not overlap")
+        end = stop

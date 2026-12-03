@@ -125,8 +125,11 @@ At this finalization point:
   Inputs without a value remain allowed until processing.
 
 An input reading its own block's output rows raises `WiringError` even for
-zero-byte arrays. [Build](lifecycle.md#build) checks literal intervals and setup
-checks intervals that depend on a context. Actual buffer overlap remains a `StorageError` during storage validation.
+zero-byte arrays. [Build](lifecycle.md#build) rejects the cases listed there
+from the recorded ranges alone, and setup is the definitive check for every
+other case. The error names an output when the read is certain to include it.
+When only the writer block is certain, the error names the input and that
+block. Actual buffer overlap remains a `StorageError` during storage validation.
 
 After successful setup, assigning a different array object to any external
 input checks it against the same whole-tree writer list, before changing

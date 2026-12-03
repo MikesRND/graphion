@@ -106,8 +106,10 @@ The boundary and each contribution must have a leading axis. The list must
 be nonempty. The ranges must tile from zero to the full boundary width with
 no gaps or overlaps. The call records one connection per contribution in
 list order, with its slice in `destination_channels`. Rejection preserves all
-previous records. Literal tiling is checked in the call. Symbolic tiling uses
-the recording owner's context at setup entry.
+previous records. The call checks the tiling of an all-literal list and
+rejects overlapping literal ranges in any list. A symbolic range may fill a
+gap, so the remaining tiling check uses the recording owner's context at setup
+entry.
 
 A contribution may forward an entire descendant Out or contain another
 assembly. Each direct producer occupies exactly one range in the outermost

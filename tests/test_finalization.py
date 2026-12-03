@@ -153,6 +153,116 @@ class FinalizationTests(unittest.TestCase):
                     root.setup(context())
                     self.assertEqual(a.x.shape, (2, 0))
 
+    def test_build_rejects_self_reads_that_no_valid_symbolic_range_avoids(self):
+        hooks = []
+
+        class Stage(Block):
+            x: Array = In(C, 0)
+            y: Array = Out(C, 0)
+            z: Array = Out(C, 0)
+
+            def setup(self, ctx):
+                hooks.append(self)
+
+        class Wide(Stage):
+            x: Array = In(2 * C, 0)
+
+        class Halves(Stage):
+            y: Array = Out(2, 0)
+            z: Array = Out(2, 0)
+
+        class Bank(Block):
+            x: Array = In(C, 0)
+            y: Array = Out(2 * C, 0)
+
+        class WideBank(Bank):
+            x: Array = In(2 * C, 0)
+
+        class SoloBank(Bank):
+            y: Array = Out(C, 0)
+
+        class FourBank(Bank):
+            y: Array = Out(4, 0)
+
+        class Relay(Block):
+            x: Array = In(C, 0)
+            low: Array = Out(2, 0)
+
+        def placed_pair(root, stage, ranges, reader):
+            bank = root.child("bank", Bank())
+            bank.child("stage", stage)
+            bank.assemble_output("y", [(stage, "y", ranges[0]), (stage, "z", ranges[1])])
+            bank.connect(bank, "x", stage, "x")
+            root.connect(bank, "y", bank, "x", channels=reader)
+
+        symbolic_halves = (slice(0, C), slice(C, 2 * C))
+
+        def direct(root):
+            stage = root.child("stage", Stage())
+            root.connect(stage, "y", stage, "x", channels=slice(0, C))
+
+        def symbolic_reader(root):
+            placed_pair(root, Stage(), symbolic_halves, slice(C, 2 * C))
+
+        def literal_reader(root):
+            # The reader's rows are known; only the placements wait for a context.
+            placed_pair(root, Stage(), symbolic_halves, slice(0, 1))
+
+        def half_known_reader(root):
+            # Every valid read starts in z, but proving that needs interval reasoning,
+            # so the error names the block rather than guess an output.
+            placed_pair(root, Halves(), (slice(0, 2), slice(2, 4)), slice(2, 2 * C))
+
+        def whole_read(root):
+            bank = root.child("bank", WideBank())
+            a, b = bank.child("a", Wide()), bank.child("b", Stage())
+            bank.assemble_output("y", [(a, "y", slice(0, C)), (b, "y", slice(C, 2 * C))])
+            bank.connect(bank, "x", a, "x")
+            root.connect(bank, "y", bank, "x")
+
+        def sole_output(root):
+            # One unresolved slot leads to one output, so the error can name it.
+            bank = root.child("bank", SoloBank())
+            stage = bank.child("stage", Stage())
+            bank.assemble_output("y", [(stage, "y", slice(0, C))])
+            bank.connect(bank, "x", stage, "x")
+            root.connect(bank, "y", bank, "x", channels=slice(0, 1))
+
+        def bounded_reader(root, low=slice(0, 2), reader=slice(0, C)):
+            # relay.low exposes only a's rows, so every valid subslice of it reads a.y.
+            relay = root.child("relay", Relay())
+            bank = relay.child("bank", FourBank())
+            a, b = bank.child("a", Halves()), bank.child("b", Halves())
+            bank.assemble_output("y", [(a, "y", slice(0, 2)), (b, "y", slice(2, 4))])
+            relay.connect(bank, "y", relay, "low", channels=low)
+            relay.connect(relay, "x", bank, "x")
+            bank.connect(bank, "x", a, "x")
+            root.connect(relay, "low", relay, "x", channels=reader)
+
+        block_only = r"own output writer in root/bank/stage \(.*\); unresolved ranges decide which output$"
+        for wiring, message in [
+            (direct, r"own output writer root/stage \(.*Stage\)\.y$"),
+            (symbolic_reader, block_only),
+            (literal_reader, block_only),
+            (half_known_reader, block_only),
+            (whole_read, r"own output writer root/bank/a \(.*Wide\)\.y$"),
+            (sole_output, r"own output writer root/bank/stage \(.*Stage\)\.y$"),
+            (bounded_reader, r"own output writer root/relay/bank/a \(.*Halves\)\.y$"),
+        ]:
+            root = Block()
+            wiring(root)
+            with self.subTest(wiring=wiring.__name__), self.assertRaisesRegex(WiringError, message):
+                root.setup(context())
+            self.assertEqual(hooks, [])
+            self.assertEqual(root.describe()["topology"], "open")
+
+        # A bound that straddles two producers leaves the choice to setup's resolved
+        # rows. Here they select b's first row, so a reads its sibling and setup succeeds.
+        root = Block()
+        bounded_reader(root, low=slice(1, 3), reader=slice(C, 2 * C))
+        root.build()
+        root.setup(context())
+
     def test_placed_output_conflicts_at_first_known_binding(self):
         class Binder(Source):
             def setup(self, ctx):

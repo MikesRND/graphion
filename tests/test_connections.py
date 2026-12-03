@@ -29,6 +29,7 @@ from graphion import (
     walk_blocks,
 )
 from graphion.profile.numpy_frame import _storage as arrays
+from graphion.profile.numpy_frame import _wiring as wiring
 from tests.typing_helpers import misuse
 
 
@@ -596,13 +597,15 @@ class ConnectionTests(unittest.TestCase):
             y: Array = Out()
 
         model = Boundary()
-        a, b = model.child("a", Source()), model.child("b", Source())
+        a, b, c = model.child("a", Source()), model.child("b", Source()), model.child("c", Source())
         scalar = model.child("scalar", Scalar())
         first = (a, "y", slice(0, 2))
         for entries, message in [
             ([], "at least one"),
             ([first, (b, "y", slice(3, 4))], "tile"),
             ([first, (b, "y", slice(1, 4))], "tile"),
+            # A symbolic range can fill a gap later, but cannot repair a literal overlap.
+            ([first, (b, "y", slice(1, 3)), (c, "y", slice(3 * C, 4 * C))], "must not overlap"),
             ([first, (scalar, "y", slice(2, 3))], "leading axis"),
             ([first, (a, "y", slice(2, 4))], "duplicate"),
             ([first, (Source(), "y", slice(2, 4))], "direct child"),
@@ -641,6 +644,131 @@ class ConnectionTests(unittest.TestCase):
             else:
                 with self.assertRaisesRegex(SetupError, "unresolved leading extent"):
                     resolve_sources(root, relay, "y", channels=slice(0, 1))
+
+    def test_placements_prove_widths_before_setup_and_setup_still_checks_them(self):
+        class Two(Block):
+            y: Array = Out(2, N)
+
+        class Rows(Block):
+            y: Array = Out(C, N)
+
+        class Bank(Block):
+            y: Array = Out(2 * C, N)
+
+        class Four(Block):
+            y: Array = Out(4, N)
+
+        class Five(Block):
+            y: Array = Out(5, N)
+
+        class Pair(Block):
+            x: Array = In(2, N)
+
+        def model(bank_type, leaf_type):
+            root = Block()
+            bank = root.child("bank", bank_type())
+            a, b = bank.child("a", leaf_type()), bank.child("b", leaf_type())
+            bank.assemble_output("y", [(a, "y", slice(0, 2)), (b, "y", slice(2, 4))])
+            reader = root.child("reader", Pair())
+            root.connect(bank, "y", reader, "x", channels=slice(1, 3))
+            return root, bank, a, b, reader
+
+        # The tiling proves a symbolic boundary width, and each slot proves a
+        # symbolic producer width, for whole and partial queries alike.
+        for bank_type, leaf_type in [(Bank, Two), (Four, Rows), (Bank, Rows)]:
+            root, bank, a, b, reader = model(bank_type, leaf_type)
+            cases = [
+                (bank, "y", None, [(a, (0, 2), None), (b, (2, 4), None)]),
+                (bank, "y", slice(1, 3), [(a, (1, 2), (1, 2)), (b, (2, 3), (0, 1))]),
+                (reader, "x", None, [(a, (0, 1), (1, 2)), (b, (1, 2), (0, 1))]),
+            ]
+            for configured in (False, True):
+                if configured:
+                    root.setup(context().replace(channels=2))
+                for block, port, query, expected in cases:
+                    with self.subTest(
+                        case=(bank_type.__name__, leaf_type.__name__), configured=configured, query=query
+                    ):
+                        records = resolve_sources(root, block, port, channels=query)
+                        self.assertEqual([(r.block, r.channels, r.source_channels) for r in records], expected)
+
+            # Setup still rejects a width that differs from the one the placement proved.
+            root = model(bank_type, leaf_type)[0]
+            with self.assertRaisesRegex(ShapeError, "leading size"):
+                root.setup(context())
+
+        root, bank = model(Five, Two)[:2]
+        with self.assertRaisesRegex(ShapeError, "assembled width 4 differs from leading extent 5"):
+            resolve_sources(root, bank, "y")
+
+    def test_placement_width_is_the_same_on_every_query_path_in_scope(self):
+        class Rows(Block):
+            y: Array = Out(C, N)
+
+        class Pair(Block):
+            a: Array = Out(C, N)
+            b: Array = Out(C, N)
+
+        class Four(Block):
+            y: Array = Out(4, N)
+
+        class Five(Block):
+            y: Array = Out(5, N)
+
+        class One(Block):
+            x: Array = In(1, N)
+
+        root = Block()
+        bank = root.child("bank", Four())
+        a = bank.child("a", Rows())
+        relay = bank.child("relay", Rows())
+        b = relay.child("b", Rows())
+        relay.connect(b, "y", relay, "y")
+        bank.assemble_output("y", [(a, "y", slice(0, 2)), (relay, "y", slice(2, 4))])
+        sibling = bank.child("sibling", One())
+        bank.connect(a, "y", sibling, "x", channels=slice(1, 2))
+        outside = root.child("outside", One())
+        root.connect(bank, "y", outside, "x", channels=slice(3, 4))
+
+        for stage in ("open", "built", "configured"):
+            if stage == "built":
+                root.build()
+            elif stage == "configured":
+                root.setup(context().replace(channels=2))
+            if stage != "configured":
+                # A placement owned above the selected root is outside the queried topology.
+                for scope, block in [(a, a), (relay, b)]:
+                    with (
+                        self.subTest(scope=scope._identity(), stage=stage),
+                        self.assertRaisesRegex(SetupError, "unresolved leading extent"),
+                    ):
+                        resolve_sources(scope, block, "y", channels=slice(1, 2))
+            # A built model reads the placements build traced instead of scanning owners.
+            scan = wiring._scan_placements if stage == "open" else AssertionError("scanned a built model")
+            with patch.object(wiring, "_scan_placements", side_effect=scan):
+                for block, port, query, expected in [
+                    (bank, "y", slice(1, 2), (a, (1, 2), (1, 2))),
+                    (a, "y", slice(1, 2), (a, (1, 2), (1, 2))),
+                    (sibling, "x", None, (a, None, (1, 2))),
+                    # Whole forwarding carries the slot width down to the direct producer.
+                    (relay, "y", slice(1, 2), (b, (1, 2), (1, 2))),
+                    (b, "y", slice(1, 2), (b, (1, 2), (1, 2))),
+                    (outside, "x", None, (b, None, (1, 2))),
+                ]:
+                    with self.subTest(block=block._identity(), stage=stage):
+                        (record,) = resolve_sources(root, block, port, channels=query)
+                        self.assertEqual((record.block, record.channels, record.source_channels), expected)
+
+        # Before build a producer can be placed twice; conflicting slots prove no width.
+        root = Block()
+        bank = root.child("bank", Five())
+        pair = bank.child("pair", Pair())
+        producer = pair.child("producer", Rows())
+        pair.connect(producer, "y", pair, "a")
+        pair.connect(producer, "y", pair, "b")
+        bank.assemble_output("y", [(pair, "a", slice(0, 2)), (pair, "b", slice(2, 5))])
+        with self.assertRaisesRegex(SetupError, "unresolved leading extent"):
+            resolve_sources(root, producer, "y", channels=slice(0, 1))
 
     def test_full_coverage_in_each_coordinate_system_before_and_after_setup(self):
         class Four(Block):

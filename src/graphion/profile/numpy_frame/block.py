@@ -296,7 +296,7 @@ class Block:
         if self._tree.built:
             return
         placements = _assembly.placements(self)
-        self._check_self_wiring(building=True)
+        self._check_self_wiring()
         # A rejected enclosing build must preserve the placements of an adopted subtree.
         for source, port, edge in placements:
             source._placements[port] = edge
@@ -373,13 +373,23 @@ class Block:
                 if field.kind == "In":
                     yield node, name
 
-    def _check_self_wiring(self, *, building):
+    def _check_self_wiring(self):
+        # Build rejects every case the recorded ranges already decide. Root
+        # setup repeats the check once contexts have resolved the rest.
         for node, name in self._inputs():
-            for record in _wiring.sources(self, node, name, building=building):
-                if record.block is node and node.schema[record.port].kind == "Out":
+            for producer, port in _wiring.certain_producers(self, node, name):
+                if producer is not node:
+                    continue
+                # Name an output only when it is proven; otherwise unresolved ranges choose among the block's outputs.
+                if port is None:
+                    raise WiringError(
+                        f"{node._identity()}.{name}: connected input resolves to its own output writer in "
+                        f"{node._identity()}; unresolved ranges decide which output"
+                    )
+                if node.schema[port].kind == "Out":
                     raise WiringError(
                         f"{node._identity()}.{name}: connected input resolves to its own output writer "
-                        f"{node._identity()}.{record.port}"
+                        f"{node._identity()}.{port}"
                     )
 
     def child[B: Block](self, name: str, block: B) -> B:
@@ -484,8 +494,12 @@ class Block:
             seen.add((id(child), port))
         if not edges:
             raise WiringError(f"{name}: assembly requires at least one contribution")
-        if all(not _channels.symbolic(edge.destination_channels) for edge in edges):
-            _channels.tiled_width((edge._rows() for edge in edges), name, WiringError)
+        literal = [edge._rows() for edge in edges if not _channels.symbolic(edge.destination_channels)]
+        if len(literal) == len(edges):
+            _channels.tiled_width(literal, name, WiringError)
+        else:
+            # A symbolic range may fill a gap but can never repair an overlap.
+            _channels.check_disjoint(literal, name, WiringError)
         self._incoming[name] = tuple(edges)
         self._connections = (*self._connections, *edges)
 
@@ -543,7 +557,7 @@ class Block:
             self._values[name] = self._exports[name] = layout.export()
 
     def _finalize_tree(self):
-        self._check_self_wiring(building=False)
+        self._check_self_wiring()
         nodes = tuple(self._walk())
         bindings = []
         external = {}
@@ -1002,4 +1016,4 @@ def resolve_sources(root: Block, block: Block, port: str, *, channels: slice | N
         if not block.schema[port].axes:
             raise WiringError(f"{port}: cannot select channels of a scalar port")
         query = (int(channels.start), int(channels.stop))
-    return tuple(_wiring.sources(root, block, port, query, prove_bounds=True))
+    return tuple(_wiring.sources(root, block, port, query))

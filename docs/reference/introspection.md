@@ -128,8 +128,17 @@ input wired to that same slice reports them at `(0, 1)` and `(1, 2)`.
 
 A path without assembly or selections needs no configured shapes. A selection needs a known
 leading extent, from a literal declaration, a locally resolved spec or a
-selection already proven in bounds. Symbolic bounds need their recording
-owner's context. An unresolved mapping or extent raises `SetupError`.
+selection already proven in bounds. Placement also proves widths: an
+assembly's resolved tiling gives its boundary width, and a whole-output
+placement gives the contributing output, and every output whole-forwarded into
+it, the width of its slot. The width holds on every query path: through the
+assembled Out, on the direct producer, and through any of its readers. Only
+placements recorded inside the selected subtree count; an owner above `root`
+proves nothing, and conflicting slots before build prove no width. Setup still
+checks each proven width against the resolved declaration and raises
+`ShapeError` on a mismatch. A selection on an output that is not placed whole
+still needs independent evidence of its extent. Symbolic bounds need their
+recording owner's context. An unresolved mapping or extent raises `SetupError`.
 A caller's query extending beyond the queried port raises `WiringError` naming
 that port. A recorded selection extending beyond its source raises `ShapeError`
 naming the connection.

@@ -214,6 +214,14 @@ record per contributing terminal, in the order of the queried rows:
   Otherwise the range cannot be shown to be in bounds, and composing it could
   report rows that do not exist. A literal `x[0:2]` resolves on `Out(4, N)`,
   where the four-row extent is known. On `Out(C, N)` it refuses until `C` is known.
+- Placement also proves widths. A resolved tiling gives an assembled
+  boundary its width, and a whole-output placement gives a contribution the
+  width of its slot, for whole and partial queries. The slot width reaches the
+  direct producer through whole forwarding, so querying the assembled Out, the
+  producer or one of its readers gives the same records. Only placements inside
+  the selected subtree count. Setup checks each width against the resolved
+  declaration, so every tree that sets up gets the same records before and
+  after setup.
 - Subtree and port validation match `resolve_endpoint()`.
 
 After step 1 it returns exactly one record.
@@ -262,7 +270,8 @@ contribution, in list order, or changes nothing.
 - Each contribution names an Out of a direct child with at least one axis. No
   child output appears twice.
 - When every bound is literal, the ranges must tile from zero with no gap or
-  overlap. Symbolic ranges are checked at setup.
+  overlap. In a mixed list, literal ranges must not overlap, since no symbolic
+  range can repair that. Gaps a symbolic range could fill are checked at setup.
 - These rejections raise `WiringError`.
 - A contributing child that directly produces the Out and already has supplied
   storage raises `StorageError`, as `connect()` does for a supplied forwarded Out.
@@ -285,7 +294,13 @@ direct producer.
 - Extend the [self-wiring check](../../src/graphion/profile/numpy_frame/block.py)
   to rows. Reject a reader whose selected rows are produced by its own block.
   A producer that writes `bands[0:2]` may read `bands[2:4]` when another producer
-  owns those rows. Decide every case whose intervals are literal here.
+  owns those rows. Decide here the cases the recorded ranges settle without
+  arithmetic on symbolic bounds: a path with no assembly, a whole or exact
+  partial read reaching a known slot of the reader's own block, rows bounded by
+  a literal selection nearer the storage, and slots that could be reached all
+  leading to the reader's own block. Name an output when the read is certain to
+  include it; when only the writer block is certain, name the input and the
+  block. Setup is the definitive check for everything else.
 
 Build still allocates nothing and runs no author hook.
 
@@ -380,11 +395,13 @@ ADC rows.
   message.
 - Running only `ddc1` changes rows 2 and 3 and leaves the other four untouched.
 - Literal gaps and overlaps, an empty list and a scalar contribution are rejected
-  in the call. Symbolic gaps and overlaps, and a boundary whose leading size
-  differs from the width, are rejected at setup.
+  in the call, and so are overlapping literal ranges in a mixed list. Symbolic
+  gaps and overlaps, and a boundary whose leading size differs from the width,
+  are rejected at setup.
 - A producer may read rows of the assembled Out that another producer writes. A
-  reader of its own rows is rejected with `WiringError`, at build for literal
-  ranges and at setup for symbolic ones.
+  reader of its own rows is rejected with `WiringError`. Build rejects it when
+  the recorded ranges decide it, and setup rejects it when resolved rows choose
+  the producer.
 - Each order in the supplied-storage table is rejected at the earliest point the
   table names. A bind in the producer's setup body fails in `bind_output()`, not
   at allocation.
