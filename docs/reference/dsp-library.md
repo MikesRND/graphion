@@ -45,7 +45,7 @@ The helper conveys neither latency nor sampling phase.
 
 Gain, FrameDelay, OnePoleLowpass, Tuner, DDC and all new single-input stream
 processors list `("x", "y")`. Tone and Prbs list `("y",)`. MultiChannelDDC lists
-`("x", "y0", "y1", "y2")`. Spectrum lists only `("x",)`; PSD is not a time
+`("x", "bands")`. Spectrum lists only `("x",)`; PSD is not a time
 stream. ErrorCounter lists `("x", "ref")`; its statistics are not streams.
 ConstellationViewer lists only `("x",)`; its retained points are not a time stream.
 

@@ -12,10 +12,8 @@ DEFAULT_FREQS = (150.3e3, 262.1e3, 405.7e3)
 class MultiChannelDDC(Block):
     freqs: tuple = Param(default=DEFAULT_FREQS)
     x: Array = In(C, N)
-    y0: Array = Out(C, N / DECIMATION, dtype=np.complex128)
-    y1: Array = Out(C, N / DECIMATION, dtype=np.complex128)
-    y2: Array = Out(C, N / DECIMATION, dtype=np.complex128)
-    stream_ports = ("x", "y0", "y1", "y2")
+    bands: Array = Out(3 * C, N / DECIMATION, dtype=np.complex128)
+    stream_ports = ("x", "bands")
 
     @property
     def output_ctx(self):
@@ -27,9 +25,11 @@ class MultiChannelDDC(Block):
         self.ddc0 = self.child("ddc0", DDC(freq=self.freqs[0]))
         self.ddc1 = self.child("ddc1", DDC(freq=self.freqs[1]))
         self.ddc2 = self.child("ddc2", DDC(freq=self.freqs[2]))
-        for i, branch in enumerate(self.children.values()):
+        for branch in self.children.values():
             self.connect(self, "x", branch, "x")
-            self.connect(branch, "y", self, f"y{i}")
+        self.assemble_output(
+            "bands", [(branch, "y", slice(i * C, (i + 1) * C)) for i, branch in enumerate(self.children.values())]
+        )
 
     def process(self):
         for branch in self.children.values():

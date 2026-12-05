@@ -15,6 +15,7 @@ def test_diagram_uses_description_without_advancing_model(tmp_path):
     diagram.update(model, "QPSK", 1, 3)
     assert diagram.description is not None
     assert diagram.description == model.describe()
+    assert diagram.description["schema_version"] == 3
     assert len(diagram.description["connections"]) == 8
     labels = [label.get_text() for label in diagram.axes.texts]
     for block in model.describe()["blocks"][1:]:

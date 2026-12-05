@@ -7,7 +7,7 @@ from numbers import Integral
 
 import numpy as np
 
-from . import _dimensions
+from . import _channels, _dimensions
 from ._declarations import MISSING, Axis, C, N, Sample, is_array_annotation
 from .block import walk_blocks
 
@@ -139,7 +139,9 @@ def _storage(block):
         if field.kind == "In":
             roles[name] = "connected_input" if name in block._incoming else "external_input"
         elif field.kind == "Out":
-            if name in block._incoming:
+            if block._contributions(name):
+                roles[name] = "assembled_output"
+            elif name in block._incoming:
                 roles[name] = "forwarded_output"
             elif name in block._supplied:
                 roles[name] = "supplied_output"
@@ -197,6 +199,14 @@ def _declaration(block, field):
     }
 
 
+def _endpoint(paths, owner, edge, block, port, channels):
+    bounds = None
+    if channels is not None:
+        start, stop = owner._resolved_ranges[edge] if owner._local_setup_complete else (channels.start, channels.stop)
+        bounds = {"start": _dimension(start), "stop": _dimension(stop)}
+    return {"path": paths[id(block)], "port": str(port), "channels": bounds}
+
+
 def describe(block):
     """Describe the selected subtree without block hooks or axis evaluation."""
     # Block records and connection endpoints use the public walker's paths, so
@@ -206,7 +216,7 @@ def describe(block):
     complete = block._tree.built
     ready = block._tree.ready
     result = {
-        "schema_version": 2,
+        "schema_version": 3,
         "profile": "python.numpy.frame",
         "topology": "complete" if complete else "open",
         "blocks": [],
@@ -253,12 +263,19 @@ def describe(block):
                 unresolved(path, name, "dtype", "Declared dtype is symbolic or invalid.")
             if shape is not None and any(axis["kind"] != "resolved" for axis in shape):
                 unresolved(path, name, "shape", "Declared dimensions are symbolic or invalid.")
+        if not node._local_setup_complete and any(
+            _channels.symbolic(edge.source_channels) or _channels.symbolic(edge.destination_channels)
+            for edge in node._connections
+        ):
+            unresolved(path, None, "channels", "Connection channel bounds depend on the owner's context.")
         for edge in node._connections:
             result["connections"].append(
                 {
                     "owner": path,
-                    "source": {"path": paths[id(edge.source_block)], "port": str(edge.source_port)},
-                    "destination": {"path": paths[id(edge.destination_block)], "port": str(edge.destination_port)},
+                    "source": _endpoint(paths, node, edge, edge.source_block, edge.source_port, edge.source_channels),
+                    "destination": _endpoint(
+                        paths, node, edge, edge.destination_block, edge.destination_port, edge.destination_channels
+                    ),
                 }
             )
     return result

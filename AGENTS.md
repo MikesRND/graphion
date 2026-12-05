@@ -41,3 +41,5 @@ the cause or report the failure.
   names its target (a specific diagnostic code or type) and gives a reason.
 - Use Conventional Commits with an imperative subject, for example
   `fix(storage): reject overlapping output buffers`.
+- Title pull requests the same way. CI checks the title and every commit,
+  and a squash merge makes the title the commit subject on main.

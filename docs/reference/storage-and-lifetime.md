@@ -27,9 +27,15 @@
   a no-op. This permits NumPy's ordinary augmented operations such as
   `self.y *= gain`, which mutate the array and then assign that same object
   back to the attribute. It does not permit changing the buffer identity.
-- A forwarded Out exposes the direct producer's cached read-only export,
+- A forwarded Out exposes a cached read-only export of the source rows,
   even through several hierarchy boundaries. Only the direct producer's
   own Out attribute exposes writable storage.
+
+A leading-axis selection gives readers a cached read-only view. It shares
+storage for contiguous, transposed, stepped and reversed layouts. Readers of
+the same composed range on one terminal share a view object. Rebinding an
+external slot prepares one view per distinct range before switching any reader.
+Refilling the retained array reuses all views.
 
 An allocated output buffer is not necessarily initialized signal data.
 Its contents are unspecified until the producer has filled it. Consumers
@@ -79,7 +85,18 @@ if its forwarding connection already exists. Recording a forwarding connection
 to an Out with supplied storage raises `StorageError` at `connect()` instead.
 Either rejection preserves the existing buffer binding and connection records.
 
-Framework-allocated output and State buffers are fresh and distinct.
+An assembled Out owns one fresh contiguous buffer. Each direct producer writes
+only its assigned rows. Nested assemblies expose exactly their assigned rows
+in that same buffer. The boundary Out and its cached result are read-only.
+For multiple Outs, the result tuple includes this view in declaration order.
+
+An assembly requires framework-allocated storage. A direct child with supplied
+storage is rejected when named in an assembly. Build rejects supplied storage
+found through forwarding. Once build has traced placement, `bind_output()`
+rejects a bind on the placed producer, including inside its own setup body.
+
+Framework-allocated writer regions are disjoint. Assembly checks their
+disjointness by tiling integer row intervals in a fresh buffer.
 Supplied outputs must be disjoint from every other declared writable
 buffer in the lifecycle tree. External inputs must be disjoint from all
 those writable buffers. [Tree-wide overlap validation](#tree-wide-overlap-validation) specifies the checks. Disjoint slices
@@ -94,7 +111,7 @@ Before the outermost setup succeeds, collect one list of declared writable
 storage for the entire registered lifecycle tree: every directly produced
 Out, whether allocated or supplied, and every array State. Record the
 owning block path, declaration name, buffer and whether it was supplied.
-Connected inputs and forwarded exports are readers, not additional writers,
+Connected inputs, forwarded exports and assembled boundary exports are readers,
 so they do not create entries. Do not deduplicate distinct writer slots by
 array identity: binding one array to two producers must be caught.
 
@@ -107,8 +124,12 @@ At this finalization point:
   before setup (including after build) or inside setup bodies, against the complete writer list.
   Inputs without a value remain allowed until processing.
 
-Structural self-aliases are rejected earlier by [build](lifecycle.md#build) with
-`WiringError`. Actual buffer overlap remains a `StorageError` during storage validation.
+An input reading its own block's output rows raises `WiringError` even for
+zero-byte arrays. [Build](lifecycle.md#build) rejects the cases listed there
+from the recorded ranges alone, and setup is the definitive check for every
+other case. The error names an output when the read is certain to include it.
+When only the writer block is certain, the error names the input and that
+block. Actual buffer overlap remains a `StorageError` during storage validation.
 
 After successful setup, assigning a different array object to any external
 input checks it against the same whole-tree writer list, before changing
@@ -155,6 +176,9 @@ define every connection. These checks do not add a per-run overlap scan.
   Consumers must finish reads before expiration.
   `saved = block.y` is a reference, not a snapshot; use
   `saved = block.y.copy()` to retain a result.
+- A Borrow of an assembled output expires when any contributing Direct Producer
+  enters its next `process` or `output` hook, or when Reset begins in that
+  producer's scope. State Update and calls rejected before hook entry preserve it.
 - A forwarded output has the lifetime of its actual producer's buffer,
   not just the lifetime implied by calls to its containing composite.
 - Fan-out shares the same producer buffer. The manual schedule must let

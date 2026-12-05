@@ -69,10 +69,9 @@ explicit reset calls can read the configured specs.
 
 ### Topology queries
 
-`walk_blocks` and `resolve_endpoint` are exported from `graphion` and
-`graphion.profile.numpy_frame`. Both read the hierarchy and connections recorded
-so far, so they work before build and setup, and neither allocates arrays,
-evaluates axes or invokes block hooks. The selected `root` may be any block; its
+`walk_blocks`, `resolve_endpoint` and `resolve_sources` are exported from `graphion` and
+`graphion.profile.numpy_frame`. These functions read recorded topology without allocating arrays,
+evaluating axes or invoking block hooks. The selected `root` may be any block; its
 subtree is queried as though it were the described block.
 
 `walk_blocks(root)` yields `(path, block)` pairs in registration preorder,
@@ -109,6 +108,40 @@ resolve_endpoint(ddc, ddc.tune, "x")  # (ddc, "x")
 its descendants, or if `port` does not name an `In` or `Out` declaration of
 `block`. The terminal block always lies in the selected subtree, so its
 `walk_blocks()` path names the endpoint in that scope's description.
+
+`resolve_sources(root, block, port, *, channels=None)` returns a tuple of
+immutable `PortSource` records in queried-row order. Each names a terminal
+`block` and `port`. Its `channels` are half-open row coordinates on the
+queried port and its `source_channels` are coordinates on the terminal.
+Each field is `None` exactly when the record covers that entire port in its own
+coordinate system. An explicit full-width query gives the same records as an
+unrestricted query. The optional query slice uses literal bounds.
+For example, querying rows 1 through 2 of an input connected to producer rows
+4 through 7 returns `channels=(1, 3)` and `source_channels=(5, 7)`.
+
+A path crossing an assembled Out raises `WiringError` in `resolve_endpoint()`,
+including when a selection lands entirely within one contribution.
+`resolve_sources()` follows nested contributions and clips each result to the
+query. For example, when two producers each supply two rows, querying
+`bands[1:3]` reports contributions at `(1, 2)` and `(2, 3)`. A two-row
+input wired to that same slice reports them at `(0, 1)` and `(1, 2)`.
+
+A path without assembly or selections needs no configured shapes. A selection needs a known
+leading extent, from a literal declaration, a locally resolved spec or a
+selection already proven in bounds. Placement also proves widths: an
+assembly's resolved tiling gives its boundary width, and a whole-output
+placement gives the contributing output, and every output whole-forwarded into
+it, the width of its slot. The width holds on every query path: through the
+assembled Out, on the direct producer, and through any of its readers. Only
+placements recorded inside the selected subtree count; an owner above `root`
+proves nothing, and conflicting slots before build prove no width. Setup still
+checks each proven width against the resolved declaration and raises
+`ShapeError` on a mismatch. A selection on an output that is not placed whole
+still needs independent evidence of its extent. Symbolic bounds need their
+recording owner's context. An unresolved mapping or extent raises `SetupError`.
+A caller's query extending beyond the queried port raises `WiringError` naming
+that port. A recorded selection extending beyond its source raises `ShapeError`
+naming the connection.
 
 <a id="the-structural-description"></a>
 
@@ -192,15 +225,15 @@ file formats are outside the Graphion runtime.
 `describe()` returns the following record vocabulary, made of JSON-compatible
 plain values. Required keys below
 are always present; optionality is expressed by `null`, not missing keys.
-No extra keys are emitted in schema version 2. This is an inspection snapshot,
+No extra keys are emitted in schema version 3. This is an inspection snapshot,
 not a reconstructible input format. Unknown schema versions require a consumer
-compatibility decision; they must not silently be treated as version 2.
+compatibility decision; they must not silently be treated as version 3.
 
 ### Root record
 
 | Key | Value |
 |---|---|
-| `schema_version` | Integer `2`; identifies the serialized format, independently of the package version. |
+| `schema_version` | Integer `3`; identifies the serialized format, independently of the package version. |
 | `profile` | Implementation Profile identifier: string `python.numpy.frame`. |
 | `topology` | `open` or `complete` as defined in [the structural description](#the-structural-description). |
 | `blocks` | Block records, preorder with children in registration order. |
@@ -253,7 +286,7 @@ plain JSON integers. The rate fields are always present:
 
 Consumers requiring exact rational rates must preserve the precision of these
 JSON integers. Storage roles are `direct_output`, `supplied_output`,
-`forwarded_output`, `connected_input`, `external_input`, `array_state`, or
+`forwarded_output`, `assembled_output`, `connected_input`, `external_input`, `array_state`, or
 `scalar_state`. A boundary input connected outside the exported subtree retains
 `connected_input`; no outside node or edge is fabricated. Configuration arrays
 are represented as values, not writer-list entries.
@@ -336,14 +369,17 @@ declaration's `value_type` record.
 ### Connections and unresolved facts
 
 A connection is
-`{"owner":path,"source":{"path":path,"port":name},"destination":{"path":path,"port":name}}`.
-It is taken from the same endpoint record used for runtime lookup, never inferred
+`{"owner":path,"source":{"path":path,"port":name,"channels":bounds},"destination":{"path":path,"port":name,"channels":bounds}}`.
+Each endpoint's `bounds` is null or a record with `start` and `stop` dimension
+records. Bounds use their declared form until the recording owner's local setup
+succeeds, then use resolved integers in resolved-dimension records.
+The connection is taken from the same endpoint record used for runtime lookup, never inferred
 from shared storage. All referenced blocks and ports must occur in the export.
 
 An unresolved record is
 `{"path":path,"declaration":name_or_null,"fact":string,"reason":string}`.
-`fact` is one of `topology`, `context`, `storage`, `dtype`, `shape`, or `value_type`.
-Report open topology once at `root`; report missing context/storage per block,
+`fact` is one of `topology`, `context`, `storage`, `dtype`, `shape`, `channels`, or `value_type`.
+Report symbolic channel bounds once per unresolved owner. Report open topology once at `root`; report missing context/storage per block,
 symbolic or invalid dtype/shape per affected declaration, and opaque value types
 per declaration. Reasons are explanatory text, not executable semantics. An
 empty State declaration list is not an assertion of purity or full State exposure.

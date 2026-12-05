@@ -88,7 +88,7 @@ def test_invalid_shapes_and_reference_selection():
 def test_forwarded_outputs_and_existing_conventions():
     for block, port, divisor, dtype in (
         (DDC(freq=0), "y", 16, np.complex128),
-        (MultiChannelDDC(), "y2", 16, np.complex128),
+        (MultiChannelDDC(), "bands", 16, np.complex128),
         (Tone(), "y", 1, np.float64),
         (Tuner(freq=0), "y", 1, np.complex128),
         (Spectrum(), "x", 1, np.float64),
@@ -97,3 +97,4 @@ def test_forwarded_outputs_and_existing_conventions():
         ctx = stream_ctx(block, port)
         assert ctx.rate == Fraction(1024000, divisor)
         assert ctx.n == 4096 // divisor and ctx.dtype == dtype
+        assert ctx.channels == (3 if port == "bands" else 1)

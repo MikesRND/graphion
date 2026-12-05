@@ -1,3 +1,8 @@
+# Subjects accepted on main. Commits and pull request titles share one pattern
+# because a squash merge makes the title the commit subject. The recipes read it
+# through ENVIRON, which, unlike `awk -v`, leaves the backslashes intact.
+export CONVENTIONAL_SUBJECT := '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9_./-]+\))?!?: [^[:space:]].*$|^Revert ".+"$'
+
 # List the available recipes.
 default:
     @just --list
@@ -42,9 +47,17 @@ commits base="origin/main":
     #!/usr/bin/env bash
     set -euo pipefail
     git log --no-merges --format=%s --end-of-options "$1..HEAD" | awk '
-        /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9_.\/-]+\))?!?: [^[:space:]].*$/ { next }
-        /^Revert ".+"$/ { next }
-        { print "Invalid commit subject: " $0 > "/dev/stderr"; invalid = 1 }
+        $0 !~ ENVIRON["CONVENTIONAL_SUBJECT"] { print "Invalid commit subject: " $0 > "/dev/stderr"; invalid = 1 }
+        END { exit invalid }
+    '
+
+# Check that a pull request title follows Conventional Commits.
+[positional-arguments]
+pr-title title:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    printf '%s\n' "$1" | awk '
+        $0 !~ ENVIRON["CONVENTIONAL_SUBJECT"] { print "Invalid pull request title: " $0 > "/dev/stderr"; invalid = 1 }
         END { exit invalid }
     '
 

@@ -5,7 +5,9 @@ import numpy as np
 
 from graphion import (
     Array,
+    Axis,
     Block,
+    C,
     Control,
     DtypeError,
     In,
@@ -18,10 +20,10 @@ from graphion import (
     StorageError,
     UnavailablePortError,
     WiringError,
+    resolve_sources,
 )
 from graphion.profile.numpy_frame import _storage as arrays
-from graphion.profile.numpy_frame import block as block_module
-from tests.test_connections import Scale, Source, context
+from tests.test_connections import Boundary, Scale, Source, context
 from tests.typing_helpers import misuse
 
 
@@ -64,6 +66,308 @@ def readers(model):
 
 
 class FinalizationTests(unittest.TestCase):
+    def test_nested_sliced_external_readers_switch_together(self):
+        class Bank(Block):
+            x: Array = In(8)
+
+        model = Bank()
+        outer = model.child("outer", Boundary())
+        inner = outer.child("inner", Scale())
+        same = model.child("same", Scale())
+        model.connect(model, "x", outer, "x", channels=slice(2, 6))
+        outer.connect(outer, "x", inner, "x", channels=slice(0, 4))
+        model.connect(model, "x", same, "x", channels=slice(2, 6))
+        model.setup(context())
+        for previous in (None, np.arange(16.0)[::2]):
+            if previous is not None:
+                model.x = previous
+            with self.assertRaisesRegex(ShapeError, "expected shape"):
+                model.x = np.ones(7)
+            for reader in (outer, inner, same):
+                if previous is None:
+                    with self.assertRaisesRegex(UnavailablePortError, "x"):
+                        _ = reader.x
+                else:
+                    self.assertIs(reader.x, same.x)
+                    np.testing.assert_array_equal(reader.x, previous[2:6])
+                    self.assertTrue(np.shares_memory(reader.x, previous))
+        model.x = np.full(8, 9.0)
+        self.assertIs(inner.x, same.x)
+        np.testing.assert_array_equal(inner.x, np.full(4, 9.0))
+
+    def test_view_failure_on_second_range_preserves_all_external_readers(self):
+        class FailingSlice(np.ndarray):
+            def __getitem__(self, key):
+                if isinstance(key, slice) and key.start == 2:
+                    raise RuntimeError("second range unavailable")
+                return super().__getitem__(key)
+
+        class Bank(Block):
+            x: Array = In(6)
+
+        bank = Bank()
+        first, second = bank.child("first", Scale()), bank.child("second", Scale())
+        bank.connect(bank, "x", first, "x", channels=slice(0, 4))
+        bank.connect(bank, "x", second, "x", channels=slice(2, 6))
+        bank.setup(context())
+        bad = np.zeros(6).view(FailingSlice)
+        with self.assertRaisesRegex(RuntimeError, "second range"):
+            bank.x = bad
+        for reader in (bank, first, second):
+            with self.assertRaisesRegex(UnavailablePortError, "x"):
+                _ = reader.x
+        bank.x = np.arange(6.0)
+        previous = (bank.x, first.x, second.x)
+        with self.assertRaisesRegex(RuntimeError, "second range"):
+            bank.x = bad
+        for reader, view in zip((bank, first, second), previous, strict=True):
+            self.assertIs(reader.x, view)
+
+    def test_literal_and_symbolic_self_wiring_checks_use_row_intervals(self):
+        # Empty trailing dimensions make byte-overlap checks vacuous.
+        class Stage(Block):
+            x: Array = In(2, 0)
+            y: Array = Out(2, 0)
+
+        class Bank(Block):
+            x: Array = In(2, 0)
+            y: Array = Out(4, 0)
+
+        for start, same, symbolic in [(0, True, False), (C, True, True), (2, False, False), (2 * C, False, True)]:
+            root = Block()
+            bank = root.child("bank", Bank())
+            a, b = bank.child("a", Stage()), bank.child("b", Stage())
+            bank.assemble_output("y", [(a, "y", slice(0, 2)), (b, "y", slice(2, 4))])
+            bank.connect(bank, "x", a, "x")
+            stop = 3 * C if same and symbolic else 2 if same else 4
+            root.connect(bank, "y", bank, "x", channels=slice(start, stop))
+            if same and not symbolic:
+                with self.assertRaisesRegex(WiringError, "own output writer"):
+                    root.build()
+            else:
+                root.build()
+                if same:
+                    with self.assertRaisesRegex(WiringError, "own output writer"):
+                        root.setup(context())
+                else:
+                    root.setup(context())
+                    self.assertEqual(a.x.shape, (2, 0))
+
+    def test_build_rejects_self_reads_that_no_valid_symbolic_range_avoids(self):
+        hooks = []
+
+        class Stage(Block):
+            x: Array = In(C, 0)
+            y: Array = Out(C, 0)
+            z: Array = Out(C, 0)
+
+            def setup(self, ctx):
+                hooks.append(self)
+
+        class Wide(Stage):
+            x: Array = In(2 * C, 0)
+
+        class Halves(Stage):
+            y: Array = Out(2, 0)
+            z: Array = Out(2, 0)
+
+        class Bank(Block):
+            x: Array = In(C, 0)
+            y: Array = Out(2 * C, 0)
+
+        class WideBank(Bank):
+            x: Array = In(2 * C, 0)
+
+        class SoloBank(Bank):
+            y: Array = Out(C, 0)
+
+        class FourBank(Bank):
+            y: Array = Out(4, 0)
+
+        class Relay(Block):
+            x: Array = In(C, 0)
+            low: Array = Out(2, 0)
+
+        def placed_pair(root, stage, ranges, reader):
+            bank = root.child("bank", Bank())
+            bank.child("stage", stage)
+            bank.assemble_output("y", [(stage, "y", ranges[0]), (stage, "z", ranges[1])])
+            bank.connect(bank, "x", stage, "x")
+            root.connect(bank, "y", bank, "x", channels=reader)
+
+        symbolic_halves = (slice(0, C), slice(C, 2 * C))
+
+        def direct(root):
+            stage = root.child("stage", Stage())
+            root.connect(stage, "y", stage, "x", channels=slice(0, C))
+
+        def symbolic_reader(root):
+            placed_pair(root, Stage(), symbolic_halves, slice(C, 2 * C))
+
+        def literal_reader(root):
+            # The reader's rows are known; only the placements wait for a context.
+            placed_pair(root, Stage(), symbolic_halves, slice(0, 1))
+
+        def half_known_reader(root):
+            # Every valid read starts in z, but proving that needs interval reasoning,
+            # so the error names the block rather than guess an output.
+            placed_pair(root, Halves(), (slice(0, 2), slice(2, 4)), slice(2, 2 * C))
+
+        def whole_read(root):
+            bank = root.child("bank", WideBank())
+            a, b = bank.child("a", Wide()), bank.child("b", Stage())
+            bank.assemble_output("y", [(a, "y", slice(0, C)), (b, "y", slice(C, 2 * C))])
+            bank.connect(bank, "x", a, "x")
+            root.connect(bank, "y", bank, "x")
+
+        def sole_output(root):
+            # One unresolved slot leads to one output, so the error can name it.
+            bank = root.child("bank", SoloBank())
+            stage = bank.child("stage", Stage())
+            bank.assemble_output("y", [(stage, "y", slice(0, C))])
+            bank.connect(bank, "x", stage, "x")
+            root.connect(bank, "y", bank, "x", channels=slice(0, 1))
+
+        def bounded_reader(root, low=slice(0, 2), reader=slice(0, C)):
+            # relay.low exposes only a's rows, so every valid subslice of it reads a.y.
+            relay = root.child("relay", Relay())
+            bank = relay.child("bank", FourBank())
+            a, b = bank.child("a", Halves()), bank.child("b", Halves())
+            bank.assemble_output("y", [(a, "y", slice(0, 2)), (b, "y", slice(2, 4))])
+            relay.connect(bank, "y", relay, "low", channels=low)
+            relay.connect(relay, "x", bank, "x")
+            bank.connect(bank, "x", a, "x")
+            root.connect(relay, "low", relay, "x", channels=reader)
+
+        block_only = r"own output writer in root/bank/stage \(.*\); unresolved ranges decide which output$"
+        for wiring, message in [
+            (direct, r"own output writer root/stage \(.*Stage\)\.y$"),
+            (symbolic_reader, block_only),
+            (literal_reader, block_only),
+            (half_known_reader, block_only),
+            (whole_read, r"own output writer root/bank/a \(.*Wide\)\.y$"),
+            (sole_output, r"own output writer root/bank/stage \(.*Stage\)\.y$"),
+            (bounded_reader, r"own output writer root/relay/bank/a \(.*Halves\)\.y$"),
+        ]:
+            root = Block()
+            wiring(root)
+            with self.subTest(wiring=wiring.__name__), self.assertRaisesRegex(WiringError, message):
+                root.setup(context())
+            self.assertEqual(hooks, [])
+            self.assertEqual(root.describe()["topology"], "open")
+
+        # A bound that straddles two producers leaves the choice to setup's resolved
+        # rows. Here they select b's first row, so a reads its sibling and setup succeeds.
+        root = Block()
+        bounded_reader(root, low=slice(1, 3), reader=slice(C, 2 * C))
+        root.build()
+        root.setup(context())
+
+    def test_placed_output_conflicts_at_first_known_binding(self):
+        class Binder(Source):
+            def setup(self, ctx):
+                self.bind_output("y", np.empty(ctx.n))
+                raise AssertionError("bind_output accepted an already placed output")
+
+        model = Boundary()
+        source = model.child("source", Source())
+        source.bind_output("y", np.empty(4))
+        with self.assertRaisesRegex(StorageError, "supplied storage"):
+            model.assemble_output("y", [(source, "y", slice(0, 4))])
+        self.assertEqual(model.connections, ())
+
+        for order in ("before build", "after build", "setup body"):
+            model = Boundary()
+            relay = model.child("relay", Boundary())
+            leaf = relay.child("leaf", Binder() if order == "setup body" else Source())
+            relay.connect(leaf, "y", relay, "y")
+            model.assemble_output("y", [(relay, "y", slice(0, 4))])
+            if order == "before build":
+                leaf.bind_output("y", np.empty(4))
+                with self.assertRaisesRegex(StorageError, "supplied storage"):
+                    model.build()
+            else:
+                model.build()
+                with self.assertRaisesRegex(StorageError, "placed"):
+                    if order == "after build":
+                        leaf.bind_output("y", np.empty(4))
+                    else:
+                        model.setup(context())
+
+    def test_nested_assembly_caches_only_its_rows_and_keeps_output_order(self):
+        class Leaf(Block):
+            y: Array = Out(1, N)
+
+        class Pair(Block):
+            y: Array = Out(2, N)
+
+            def process(self):
+                pass
+
+        class Triple(Block):
+            first: Array = Out()
+            y: Array = Out(Axis("width"), N)
+
+            @property
+            def width(self):
+                return self.children["pair"].port_spec("y").shape[0] + 1
+
+            def setup(self, ctx):
+                self.children["pair"].setup(ctx)
+
+            def process(self):
+                pass
+
+        model = Triple()
+        pair = model.child("pair", Pair())
+        a, b = pair.child("a", Leaf()), pair.child("b", Leaf())
+        first = model.child("first_leaf", Leaf())
+        pair.assemble_output("y", [(b, "y", slice(1, 2)), (a, "y", slice(0, 1))])
+        model.assemble_output("y", [(first, "y", slice(0, 1)), (pair, "y", slice(1, 3))])
+        model.setup(context())
+        for i, leaf in enumerate((first, a, b)):
+            leaf.y.fill(i)
+        result = model.run()
+        self.assertIs(result, model.run())
+        self.assertIs(result[1], model.y)
+        self.assertIs(pair.run(), pair.y)
+        self.assertFalse(pair.y.flags.writeable)
+        np.testing.assert_array_equal(pair.y, model.y[1:])
+        self.assertTrue(np.shares_memory(pair.y, model.y))
+        self.assertIs(a.y.base, first.y.base)
+        self.assertIs(b.y.base, first.y.base)
+        self.assertIsInstance(first.y.base, np.ndarray)
+        self.assertEqual(model.y.shape, (3, 4))
+        records = resolve_sources(model, model, "y", channels=slice(1, 3))
+        self.assertEqual([(r.block, r.channels) for r in records], [(a, (1, 2)), (b, (2, 3))])
+
+    def test_assembly_writer_validates_width_trailing_shape_and_dtype(self):
+        class Bank(Block):
+            y: Array = Out(2, N)
+
+        class First(Block):
+            y: Array = Out(1, N)
+
+        class TooWide(Block):
+            y: Array = Out(2, N)
+
+        class DifferentFrame(Block):
+            y: Array = Out(1, 2 * N)
+
+        class DifferentDtype(Block):
+            y: Array = Out(1, N, dtype=np.complex128)
+
+        for bad, error, message in [
+            (TooWide(), ShapeError, "leading size"),
+            (DifferentFrame(), ShapeError, "trailing shapes"),
+            (DifferentDtype(), DtypeError, "dtypes differ"),
+        ]:
+            bank = Bank()
+            a, b = bank.child("a", First()), bank.child("b", bad)
+            bank.assemble_output("y", [(a, "y", slice(0, 1)), (b, "y", slice(1, 2))])
+            with self.subTest(case=type(b).__name__), self.assertRaisesRegex(error, message):
+                bank.setup(context())
+
     def test_nested_fanout_reuses_input_view_and_producer_storage(self):
         model = Fanout()
         original = np.arange(4.0)
@@ -148,7 +452,7 @@ class FinalizationTests(unittest.TestCase):
             patch.object(arrays, "validate_input_storage", side_effect=AssertionError("overlap")),
             patch.object(arrays, "readonly_view", side_effect=AssertionError("view")),
             patch.object(arrays, "allocate", side_effect=AssertionError("allocation")),
-            patch.object(block_module, "_follow_endpoint", side_effect=AssertionError("endpoint traversal")),
+            patch.object(Block, "_check_self_wiring", side_effect=AssertionError("endpoint traversal")),
         ):
             model.x = original
             original.fill(4)

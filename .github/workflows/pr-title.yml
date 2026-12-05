@@ -1,0 +1,40 @@
+name: PR title
+
+# A squash merge makes the pull request title the commit subject on main, so
+# the title is checked like a commit subject. This lives apart from CI because
+# it must rerun when the title is edited, and an edit event would otherwise
+# rerun the full CI job or cancel a CI run in progress.
+on:
+  pull_request:
+    # Required checks are tracked per head commit, so new pushes rerun it too.
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    name: PR title
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version: "0.10.9"
+          enable-cache: true
+
+      - name: Check pull request title
+        env:
+          # Passed through the environment so the title is never parsed as shell.
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: uv run --locked --only-group dev just pr-title "$PR_TITLE"

@@ -73,7 +73,7 @@ class DescriptionTests(unittest.TestCase):
                 "unresolved",
             },
         )
-        self.assertEqual(snapshot["schema_version"], 2)
+        self.assertEqual(snapshot["schema_version"], 3)
         self.assertEqual(snapshot["profile"], "python.numpy.frame")
         for block in snapshot["blocks"]:
             self.assertEqual(
@@ -131,11 +131,54 @@ class DescriptionTests(unittest.TestCase):
         for edge in snapshot["connections"]:
             self.assertEqual(set(edge), {"owner", "source", "destination"})
             for endpoint in (edge["source"], edge["destination"]):
-                self.assertEqual(set(endpoint), {"path", "port"})
+                self.assertEqual(set(endpoint), {"path", "port", "channels"})
         for fact in snapshot["unresolved"]:
             self.assertEqual(set(fact), {"path", "declaration", "fact", "reason"})
             self.assertIsInstance(fact["reason"], str)
             self.assertTrue(fact["reason"])
+
+    def test_symbolic_connection_bounds_follow_owner_setup(self):
+        class Rows(Block):
+            x: Array = In(C)
+
+        class Pair(Block):
+            x: Array = In(2)
+
+        model = Rows()
+        for name in ("a", "b"):
+            child = model.child(name, Pair())
+            model.connect(model, "x", child, "x", channels=slice(C / 2, C))
+        before = model.describe()
+        self.assertEqual([f["path"] for f in before["unresolved"] if f["fact"] == "channels"], ["root"])
+        bounds = before["connections"][0]["source"]["channels"]
+        self.assertEqual(bounds["stop"], {"kind": "symbol", "name": "C"})
+        self.assertEqual(bounds["start"]["operator"], "divide")
+        model.setup(context().replace(channels=4))
+        self.assertEqual(
+            model.describe()["connections"][0]["source"]["channels"],
+            {"start": {"kind": "resolved", "value": 2}, "stop": {"kind": "resolved", "value": 4}},
+        )
+
+    def test_assembly_describes_destination_bounds_and_producer_storage(self):
+        class Bank(Block):
+            y: Array = Out(2 * C, N)
+
+        model = Bank()
+        a, b = model.child("a", Gain()), model.child("b", Gain())
+        model.assemble_output("y", [(b, "y", slice(C, 2 * C)), (a, "y", slice(0, C))])
+        before = model.describe()
+        self.assertEqual([e["source"]["path"] for e in before["connections"]], ["root/b", "root/a"])
+        self.assertEqual(before["connections"][0]["destination"]["channels"]["start"], {"kind": "symbol", "name": "C"})
+        model.setup(context())
+        after = model.describe()
+        self.assertEqual(after["blocks"][0]["storage"]["y"], "assembled_output")
+        self.assertEqual([block["storage"]["y"] for block in after["blocks"][1:]], ["direct_output", "direct_output"])
+        for edge, rows in zip(after["connections"], [(2, 4), (0, 2)], strict=True):
+            self.assertIsNone(edge["source"]["channels"])
+            self.assertEqual(
+                edge["destination"]["channels"],
+                {"start": {"kind": "resolved", "value": rows[0]}, "stop": {"kind": "resolved", "value": rows[1]}},
+            )
 
     def test_configured_gain_matches_reference_fixture_exactly(self):
         gain = Gain()
@@ -643,8 +686,8 @@ class Child(Parent): pass
             expected_edges.append(
                 {
                     "owner": owner,
-                    "source": {"path": source, "port": source_port},
-                    "destination": {"path": destination, "port": destination_port},
+                    "source": {"path": source, "port": source_port, "channels": None},
+                    "destination": {"path": destination, "port": destination_port, "channels": None},
                 }
             )
         self.assertEqual(snapshot["connections"], expected_edges)
