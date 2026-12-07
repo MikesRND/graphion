@@ -383,12 +383,30 @@ the plotted samples of a vector slice and its full source.
 
 ## Model speed
 
-`uv run --locked python -m spikes.inspection.bench`. Each figure is the
-model's speed under a condition divided by its bare speed, as the median of
-one-second rounds, with the lowest and highest round in brackets. Bare and
-attached runs alternate on one model instance that is reset before each.
-Clients are separate processes polling the real HTTP server, which runs in the
-model's process.
+Run `uv run --locked python -m spikes.inspection.bench --models ber ddc --rounds 5 --seconds 1`.
+Each round measures the inspected model first. It reads the completed tick
+and monotonic clock together at the start and end of the interval. After
+resetting the same model, the same worker thread replays the exact warmup
+prefix and times a plain `root.run()` loop over the same ticks. Each probe's
+final buffer must match byte for byte before the pair contributes a ratio.
+These examples have repeatable resets, including their random generators.
+
+The table printed by the command gives median inspected throughput as a
+percentage of its paired bare throughput, the range across rounds, and
+client update rates and sizes. Clients poll the HTTP server from separate
+processes. System load and the order of the two runs can still affect timing.
+
+In one five-round run on a single machine, unwatched throughput was 97.3%
+of bare for BER (96.2–99.0%) and 99.6% for two-channel DDC (97.7–101.5%).
+Every pair reproduced the final probe buffers. DDC with one polling client
+reached 103.4% of bare, and three clients reached 102.5%. The timing
+experiment leaves the cause of those above-bare ratios open.
+
+### Historical measurements
+
+The tables below used the previous wall-time harness. Its bare loop ran on
+the main thread, and its two sides could measure different tick intervals.
+Both tables used a single ADC channel on DDC.
 
 "Before" is the layer as it was at commit `168f089`, measured with the same
 harness (five rounds; "after" is seven): reduction under the lock, JSON, a new
@@ -431,10 +449,8 @@ serves it that way. Its speed under inspection was measured again after the
 sources map went in, and the result is not usable: two runs of the same
 harness on one afternoon put "attached, nobody watching" at 96.1% (87–100)
 and at 109.6% (109–122) of bare, with bare itself at 1106 and 881 ticks/s.
-An attached model cannot be faster than the same model alone, so the bare
-loop on the main thread and the adapter's loop on its own thread are no
-longer comparable for this model; other work was running on the machine
-too. The cause remains open. Two other measurements were reported:
+The results varied with other work on the machine. Those measurements did
+not isolate the cause of the discrepancy. Two other measurements were reported:
 
 - BER, same harness, five rounds: 100.1% (99–102) attached and unwatched,
   98.4% (98–99) with four probes and one client, 95.6% (94–99) with three

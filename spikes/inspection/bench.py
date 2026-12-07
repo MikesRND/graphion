@@ -2,16 +2,10 @@
 
     python -m spikes.inspection.bench [--seconds 1.0] [--rounds 5]
 
-Every figure is the model's speed under some condition divided by its bare
-speed, where bare is the same model object run in a plain loop with the
-adapter's thread parked. Three things keep that ratio honest:
-
-- The pair is measured back to back on one model instance, reset to the same
-  state first, because the examples do not run at a constant speed (the DDC
-  testbench slows by about a third over its first 20,000 ticks on its own).
-- Rounds interleave the conditions, and the median and the spread are reported.
-- Clients are real ones: separate processes polling the real HTTP server, which
-  runs in the model's process as it does in use.
+Each inspected interval is paired with a plain root.run() loop on the same
+model object and worker thread. After reset, the bare loop replays the warmup
+prefix and times the exact same ticks. The probe buffers must match at the
+end of the pair. Clients poll the HTTP server from separate processes.
 """
 
 import argparse
@@ -22,7 +16,9 @@ import sys
 import tempfile
 import threading
 import time
+from dataclasses import dataclass
 
+from graphion import UnavailablePortError
 from spikes.inspection import document
 from spikes.inspection.adapter import NumpyFrameAdapter, build_model
 from spikes.inspection.server import InspectionServer
@@ -78,21 +74,67 @@ def prepare(adapter):
     adapter.advance("tick", 50)
 
 
-def bare(adapter, seconds):
-    """Ticks per second of the model alone, run on this thread while the adapter's thread is parked."""
+@dataclass
+class Window:
+    """The completed tick interval and final probe buffers from the inspected run."""
+
+    first: int
+    last: int
+    elapsed: float
+    samples: dict[tuple[str, str], bytes | None]
+
+
+def probe_bytes(adapter, path, port):
+    """Read a probe at a safe point, including an optional input that has no buffer."""
+    try:
+        return adapter.read(path, port).tobytes()
+    except UnavailablePortError:
+        return None
+
+
+def measure_window(adapter, seconds, probes):
+    """Read each count and clock together at a completed tick boundary."""
+    time.sleep(WARM_SECONDS)
+    with adapter.safe():
+        start = adapter.position()
+    time.sleep(seconds)
+    with adapter.safe():
+        end = adapter.position()
+        if end["error"] or end["tick"] <= start["tick"]:
+            raise RuntimeError(end["error"] or "the inspected model completed no ticks during the measurement")
+        samples = {(p["path"], p["port"]): probe_bytes(adapter, p["path"], p["port"]) for p in probes}
+    return Window(start["tick"], end["tick"], end["time"] - start["time"], samples)
+
+
+def bare(adapter, window):
+    """Replay the inspected tick interval in a plain loop on the model's worker thread."""
     root = adapter.root
-    prepare(adapter)
-    deadline = time.perf_counter() + WARM_SECONDS
-    while time.perf_counter() < deadline:
-        root.run()
-    count = 0
-    started = time.perf_counter()
-    deadline = started + seconds
-    while time.perf_counter() < deadline:
-        for _ in range(10):
+    elapsed = 0.0
+
+    def replay(completed):
+        nonlocal elapsed
+        # The first tick supplied the safe point and disarmed first-iteration observation.
+        for _ in range(completed, window.first):
             root.run()
-        count += 10
-    return count / (time.perf_counter() - started)
+        started = time.perf_counter()
+        for _ in range(window.first, window.last):
+            root.run()
+        elapsed = time.perf_counter() - started
+
+    adapter.reset()
+    adapter.on_tick = replay
+    try:
+        adapter.advance("tick", 1)
+    finally:
+        adapter.on_tick = None
+    with adapter.safe():
+        error = adapter.position()["error"]
+        if error:
+            raise RuntimeError(error)
+        for (path, port), expected in window.samples.items():
+            if probe_bytes(adapter, path, port) != expected:
+                raise ValueError(f"{path}.{port} differs at tick {window.last} after the bare replay")
+    return (window.last - window.first) / elapsed
 
 
 def mine(session, **fields):
@@ -100,35 +142,30 @@ def mine(session, **fields):
     return {**fields, "attachment": session.adapter.document()["attachment"]}
 
 
-def attached(session, seconds, clients=None):
-    """Ticks per second while the adapter free-runs the model, with the given clients polling."""
+def attached(session, seconds, probes, clients=None):
+    """Measure a free-running interval with the given clients polling."""
     adapter = session.adapter
     prepare(adapter)
     running = Clients(*clients) if clients else None
-    session.run(mine(session, on=True))
-    time.sleep(WARM_SECONDS)
-    first = adapter.position()["tick"]
-    started = time.perf_counter()
-    time.sleep(seconds)
-    last = adapter.position()["tick"]
-    elapsed = time.perf_counter() - started
-    totals = running.stop() if running else []
-    session.run(mine(session, on=False))
-    return (last - first) / elapsed, totals
+    adapter.run(True)
+    try:
+        window = measure_window(adapter, seconds, probes)
+    finally:
+        adapter.run(False)
+        totals = running.stop() if running else []
+    return window, totals
 
 
-def stepped(session, seconds, clients):
-    """Ticks per second when a client asks for one tick at a time; the model only runs when asked."""
+def stepped(session, seconds, probes, clients):
+    """Measure the interval while an HTTP client asks for one tick at a time."""
     adapter = session.adapter
     prepare(adapter)
     running = Clients(*clients)
-    time.sleep(WARM_SECONDS)
-    first = adapter.position()["tick"]
-    started = time.perf_counter()
-    time.sleep(seconds)
-    last = adapter.position()["tick"]
-    elapsed = time.perf_counter() - started
-    return (last - first) / elapsed, running.stop()
+    try:
+        window = measure_window(adapter, seconds, probes)
+    finally:
+        totals = running.stop()
+    return window, totals
 
 
 def measure(name, seconds, rounds):
@@ -158,33 +195,37 @@ def measure(name, seconds, rounds):
         with tempfile.TemporaryDirectory() as directory:
             session.record(mine(session, on=True, path=directory))
             try:
-                return attached(session, seconds)
+                return attached(session, seconds, probes)
             finally:
                 session.record(mine(session, on=False))
 
     conditions = {
-        "Attached, nobody watching": lambda: attached(session, seconds),
-        f"{len(probes)} probes at 30 Hz, one client": lambda: attached(session, seconds, polling(1)),
-        f"{len(probes)} probes at 30 Hz, three clients": lambda: attached(session, seconds, polling(3)),
-        "Call tracing on, nobody watching": traced(lambda: attached(session, seconds)),
+        "Attached, nobody watching": lambda: attached(session, seconds, probes),
+        f"{len(probes)} probes at 30 Hz, one client": lambda: attached(session, seconds, probes, polling(1)),
+        f"{len(probes)} probes at 30 Hz, three clients": lambda: attached(session, seconds, probes, polling(3)),
+        "Call tracing on, nobody watching": traced(lambda: attached(session, seconds, probes)),
         f"Call tracing on, {len(probes)} probes at 30 Hz, one client": traced(
-            lambda: attached(session, seconds, polling(1))
+            lambda: attached(session, seconds, probes, polling(1))
         ),
         "One client asks for one tick at a time": lambda: stepped(
-            session, seconds, (address, 1, 0, "/api/advance", watch)
+            session, seconds, probes, (address, 1, 0, "/api/advance", watch)
         ),
         "Recording every output": recording,
     }
     results = {label: [] for label in conditions}
     baselines = []
-    for _ in range(rounds):
-        for label, run in conditions.items():
-            baseline = bare(session.adapter, seconds)
-            rate, totals = run()
-            baselines.append(baseline)
-            results[label].append((rate / baseline, totals))
-    session.adapter.close()
-    server.shutdown()
+    try:
+        for _ in range(rounds):
+            for label, run in conditions.items():
+                window, totals = run()
+                baseline = bare(session.adapter, window)
+                rate = (window.last - window.first) / window.elapsed
+                baselines.append(baseline)
+                results[label].append((rate / baseline, totals))
+    finally:
+        server.shutdown()
+        server.server_close()
+        session.adapter.close()
     return results, baselines, len(session.adapter.blocks)
 
 

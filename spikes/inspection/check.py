@@ -2223,9 +2223,46 @@ def check_values():
     )
 
 
+def check_benchmark_pair():
+    """Check that bare replay uses the inspected worker and ends at the same model tick."""
+    from dataclasses import replace
+    from threading import get_ident
+
+    from spikes.inspection.bench import Window, bare, probe_bytes
+
+    threads = set()
+
+    class ThreadCount(fixtures.Count):
+        def process(self):
+            threads.add(get_ident())
+            super().process()
+
+    adapter = NumpyFrameAdapter(fixtures.build(ThreadCount), "count")
+    try:
+        adapter.advance("tick", 17)
+        with adapter.safe():
+            samples = {("root", "y"): probe_bytes(adapter, "root", "y")}
+        window = Window(7, 17, 1.0, samples)
+        bare(adapter, window)
+        report(
+            "the inspected and bare benchmark loops share a model worker",
+            len(threads) == 1 and get_ident() not in threads,
+        )
+        try:
+            bare(adapter, replace(window, last=18))
+        except ValueError as error:
+            rejected = "root.y differs at tick 18" in str(error)
+        else:
+            rejected = False
+        report("the benchmark rejects a one-tick difference in the replay", rejected)
+    finally:
+        adapter.close()
+
+
 def main():
     """Run the checks on both example models and the awkward cases."""
     check_position_time()
+    check_benchmark_pair()
     for name in ("ber", "ddc"):
         check_model(name)
     check_unbound()
