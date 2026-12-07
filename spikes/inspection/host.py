@@ -43,7 +43,7 @@ from spikes.inspection.adapter import (
 from spikes.inspection.observer import Observer
 from spikes.inspection.snapshots import Frame, Snapshot, take
 
-NOT_CAPTURED = "not captured before sweep ended"
+NOT_CAPTURED = "not captured before host ended"
 
 # A client that already has the newest snapshot waits this long for another before an empty answer;
 # the BER sweep calls back about ten times a second.
@@ -177,8 +177,8 @@ class HostAdapter:
         attached = self._attached
         if attached is None or attached.root is not root:
             attached = self._attach(root, label)
-        elif frame > 1 and self._observer.blind is False:
-            # Iterations after the first ran while nobody watched.
+        elif not self._observer.blind and (frame > 1 or (frame == 1 and attached.superseded and self._observer.first)):
+            # Later iterations run unwatched. A takeover can also leave the first iteration unseen.
             self._observer.unobserved()
         self._publish(attached, frame, frames)
         if attached is not self._previous:
@@ -259,7 +259,8 @@ class HostAdapter:
         with self._news:
             # A concurrent takeover can publish between capture and swap. Its status is
             # permanent for this attachment, including the final publication.
-            position = {**position, "observation": "superseded" if attached.superseded else "owner"}
+            status = "released" if position["state"] in ("ended", "faulted") else "owner"
+            position = {**position, "observation": "superseded" if attached.superseded else status}
             self._serial += 1
             snapshot = Snapshot(
                 self._serial,

@@ -18,7 +18,7 @@ import argparse
 import json
 import threading
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -199,6 +199,30 @@ def serve_adapter(adapter, label, port=8765, runner=None):
             runner.start()
         with suppress(KeyboardInterrupt):
             server.serve_forever()
+
+
+@contextmanager
+def inspect_host(name, port=8765):
+    """Serve read-only inspection for the lifetime of a script-owned loop.
+
+    Call host.progress(root, label, completed, total) between iterations,
+    starting at zero before the first run. Use None for an unknown total.
+    A finite loop can call host.finish() and keep the context open to inspect
+    its final publication. Exiting releases the observer and listening socket.
+    """
+    from spikes.inspection.host import HostAdapter
+
+    host = HostAdapter(name)
+    with InspectionServer(port, Session(host)) as server:
+        listener = threading.Thread(target=server.serve_forever, name="inspection-http")
+        listener.start()
+        try:
+            print(f"Inspecting {name} at http://127.0.0.1:{server.server_port}/", flush=True)
+            yield host
+        finally:
+            server.shutdown()
+            listener.join()
+            host.close()
 
 
 def serve(root, name=None, port=8765, trace=False):

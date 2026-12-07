@@ -37,6 +37,27 @@ from spikes.inspection.server import serve
 serve(testbench)  # blocks; the page then runs the model with Run and Step
 ```
 
+### Feature vectors and a script-owned loop
+
+To step a two-stage classifier from the page, run
+`uv run --locked python -m spikes.inspection.server --model spikes.inspection.feature_scores:build`.
+Step once and inspect the rectifier's input. The source link leads to the
+linear scorer. Its three input features give class scores of `[7, -3]`.
+The rectified output is `[7, 0]`. The **array** scope reads each value by
+index. Spectrum uses cycles per sample for ports with an unknown rate.
+
+To run the same model under its own loop, use
+`uv run --locked python -m spikes.inspection.feature_scores`. This script
+uses `with inspect_host(name) as host` from `spikes.inspection.server`.
+It calls `host.progress(root, label, completed, None)` before the first
+iteration and after each run. The browser watches alternating score vectors
+from safe copies. The first observed production can be stamped. Later
+publications report unknown freshness because this host leaves continuous
+call observation off. The iteration count identifies the safe copy point.
+Both the model and the host API live under `spikes/`.
+
+### Replay and the BER sweep
+
 To replay a recording with no model loaded:
 
 ```bash
@@ -231,7 +252,7 @@ position, or a snapshot and its frames, always come from one root.
 - **When the sweep ends** that is published once, as the next serial. A probe
   added after it is answered at that same serial, from the final frames if its
   signal was captured, alias or not, and as
-  `missing: "not captured before sweep ended"` otherwise. If the sweep fails,
+  `missing: "not captured before host ended"` otherwise. If the sweep fails,
   the position says why.
 - **Before the first root** a document request is answered `503` and pages
   ask again, saying they are waiting. A host that fails before attaching

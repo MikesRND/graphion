@@ -272,7 +272,7 @@ try {
   const alias = await mainScope('root/mapper', 'x');
   const lost = await mainScope('root/chan', 'y');
   report('after the end, an alias of a captured signal returns the frozen samples', late && alias.meta.total === 4096 && !alias.meta.missing, alias.stats);
-  report('and a signal nobody watched is reported as not captured', lost?.meta?.missing === 'not captured before sweep ended' && /not captured before sweep ended/.test(lost.stats), lost?.stats);
+  report('and a signal nobody watched is reported as not captured', lost?.meta?.missing === 'not captured before host ended' && /not captured before host ended/.test(lost.stats), lost?.stats);
 
   // ------------------------------------------------------ a server restart
   await page.evaluate(() => (window.unreloaded = true));

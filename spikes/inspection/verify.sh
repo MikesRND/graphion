@@ -17,8 +17,8 @@ status=0
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-serve() {
-  uv run --locked python -m spikes.inspection.server --port "$PORT" "$@" >/dev/null 2>&1 &
+start_server() {
+  uv run --locked python -m "$@" >/dev/null 2>&1 &
   server=$!
   for _ in $(seq 1 40); do
     curl -s -o /dev/null "http://127.0.0.1:$PORT/api/document" && return 0
@@ -26,6 +26,10 @@ serve() {
   done
   echo "server did not start: $*"
   return 1
+}
+
+serve() {
+  start_server spikes.inspection.server --port "$PORT" "$@"
 }
 
 stop() {
@@ -82,6 +86,20 @@ fi
 echo "== one-axis vector slice"
 if serve --model spikes.inspection.fixtures:selections; then
   node "$UI/vector.check.mjs" "http://127.0.0.1:$PORT/" || status=1
+  stop
+else
+  status=1
+fi
+
+echo "== feature scores, live and then script-owned"
+if serve --model spikes.inspection.feature_scores:build; then
+  node "$UI/classifier.check.mjs" "http://127.0.0.1:$PORT/" live || status=1
+  stop
+else
+  status=1
+fi
+if start_server spikes.inspection.feature_scores --port "$PORT"; then
+  node "$UI/classifier.check.mjs" "http://127.0.0.1:$PORT/" host || status=1
   stop
 else
   status=1

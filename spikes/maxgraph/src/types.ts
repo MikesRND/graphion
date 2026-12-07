@@ -74,7 +74,7 @@ export interface Facts {
 }
 
 export interface Position {
-  observation?: 'owner' | 'superseded';
+  observation?: 'owner' | 'superseded' | 'released';
   /** Completed ticks, for progress. */
   tick: number;
   /** The tick stamps are compared with when it is not the completed one: in progress at a pause, or faulted. */

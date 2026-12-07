@@ -50,6 +50,8 @@ model of your own. The server and everything behind it live in
 - **Step call** pauses before each block's call. The block about to run is
   outlined and plots whose data is from the previous tick are dimmed.
 - **Record** saves every tick for replay; a served recording gets a scrubber.
+- Unrated ports offer an `array` scope by index and a normalized spectrum.
+  Complex arrays show magnitude, with `time` available for real and imaginary parts.
 - In the inspector, the `time` / `spectrum` / `constellation` buttons add a
   scope for that port. In a scope: drag to zoom, scroll to zoom about the
   cursor, Shift-drag or middle-drag to pan, double-click to reset, click to
@@ -105,7 +107,7 @@ with its own servers.
 ## Results
 
 The browser checks exercise live BER and DDC, replay, an unbound model, a
-host-driven sweep, and scopes on both ends of a one-axis vector slice.
+host-driven sweep, a feature classifier in live and script-owned modes, and scopes on both ends of a one-axis vector slice.
 A scope whose bookmarked channel is missing offers the current channels.
 Choosing one resumes plotting. The diagram and standalone scope also show
 when another inspected model has taken over call observation.

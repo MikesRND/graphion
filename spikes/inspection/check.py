@@ -915,7 +915,8 @@ def check_mixed_ownership():
         lost is not None
         and lost["position"]["tick"] == 0
         and lost["position"]["observation"] == "superseded"
-        and hosted.observe(cursor(lost))["position"]["observation"] == "superseded",
+        and hosted.observe(cursor(lost))["position"]["observation"] == "superseded"
+        and hosted.observe(request)["frames"]["y"].get("missing") == "production unverified",
     )
 
 
@@ -1781,7 +1782,10 @@ def _check_host_stop(event):
     woke = polled["o"]
     report(
         f"host lifecycle ({event}): a long poll in flight wakes once, with the terminal state at the next serial",
-        waited and woke["serial"] == serial + 1 and woke["position"]["state"] == terminal,
+        waited
+        and woke["serial"] == serial + 1
+        and woke["position"]["state"] == terminal
+        and woke["position"]["observation"] == "released",
         f"serial {woke['serial']}, {woke['position']['state']}",
     )
     resumed = read["o"]

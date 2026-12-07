@@ -816,7 +816,12 @@ function probeButtons(path: string, port: string, channels: Endpoint['channels']
   // A constellation needs both parts; a port known to be real is not offered one.
   const dtype = declaration(path, port)?.dtype;
   const real = dtype?.kind === 'resolved' && !dtype.value.includes('c');
-  const views: View[] = real ? ['time', 'spectrum'] : ['time', 'spectrum', 'constellation'];
+  const rated = model.facts[path]?.ports[port]?.rate != null;
+  const views: View[] = rated ? ['time'] : ['array'];
+  // Array shows magnitude for complex values. Keep access to the real and imaginary components.
+  if (!rated && !real) views.push('time');
+  views.push('spectrum');
+  if (!real) views.push('constellation');
   const channel = channels?.start.kind === 'resolved' ? channels.start.value : 0;
   const buttons = views.map((v) => `<button data-act="probe" data-channel="${channel}" data-path="${esc(path)}" data-port="${esc(port)}" data-view="${v}">${v}</button>`);
   const shown = inBlock.get(path)?.port === port;
