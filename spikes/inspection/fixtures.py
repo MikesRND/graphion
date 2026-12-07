@@ -57,6 +57,20 @@ class Pick(Block):
         (self.a, self.b)[self.pick].run()
 
 
+class FalliblePick(Pick):
+    """Run the selected child before a producer that can fail partway through its write."""
+
+    def build(self):
+        """Register both selectable children and the final producer."""
+        super().build()
+        self.writer = self.child("writer", Ones())
+
+    def process(self):
+        """Leave one child's completed write behind even when the enclosing iteration fails."""
+        super().process()
+        self.writer.run()
+
+
 class Schedule(Block):
     """Schedule a FrameDelay's output and update in different ticks, and run other children unevenly.
 

@@ -208,7 +208,10 @@ def inspect_host(name, port=8765, *, observe_calls=False):
     Call host.progress(root, label, completed, total) between iterations,
     starting at zero before the first run. Use None for an unknown total.
     With observe_calls=True, each outer root.run() counts as one iteration;
-    progress can publish less often. Snapshots include stamps and the most
+    progress can publish less often. A differing host count discards that
+    interval's stamps and trace. Call host.note_reset() after a script-owned
+    reset, passing frame if the script restarts its iteration numbering.
+    Snapshots include stamps and the most
     recent iteration's call records. Execution remains script-owned.
     A finite loop can call host.finish() and keep the context open to inspect
     its final publication. Exiting releases the observer and listening socket.

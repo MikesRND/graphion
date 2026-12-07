@@ -56,6 +56,7 @@ TRANSITIONS = {
     ("waiting", "progress"): "running",
     ("running", "progress"): "running",
     ("waiting", "finish"): "ended",
+    ("running", "reset"): "running",
     ("running", "finish"): "ended",
     ("waiting", "fail"): "faulted",
     ("running", "fail"): "faulted",
@@ -182,12 +183,11 @@ class HostAdapter:
         if attached is None or attached.root is not root:
             attached = self._attach(root, label, frame)
         elif self.observe_calls:
-            # A successor may have observed this interval. Invalidate before copying the buffers.
-            if not self._observer.owner:
-                self._observer.unobserved()
-            elif self._observer.tick != frame:
-                raise ValueError("observed host progress must count one completed root.run() per iteration")
-        elif not self._observer.blind and (frame > 1 or (frame == 1 and attached.superseded and self._observer.first)):
+            self._observer.align_host_tick(frame)
+        elif not self._observer.blind and (
+            frame > self._observer.tick
+            or (frame == self._observer.tick and attached.superseded and self._observer.first)
+        ):
             # Later iterations run unwatched. A takeover can also leave the first iteration unseen.
             self._observer.unobserved()
         self._publish(attached, frame, frames)
@@ -225,6 +225,20 @@ class HostAdapter:
             if self._published and self._published[0] is attached:
                 latest = self._published[1]
                 self._swap(attached, latest.frames, latest.values, latest.position, latest.spans)
+
+    def note_reset(self, frame=None):
+        """Report a script-performed reset at a safe point; pass frame if the host changed its count."""
+        self._transition("reset")
+        latest = self._published[1]
+        observer = self._observer
+        if frame is None:
+            frame = observer.tick if self.observe_calls and observer.owner else latest.position["tick"]
+        observer.reset()
+        if self.observe_calls:
+            observer.tick = frame
+        else:
+            observer.begin(frame + 1)
+        self._publish(self._attached, frame, latest.position["total"])
 
     def finish(self):
         """Note that the host is done with its last root; publish that once and keep serving it."""

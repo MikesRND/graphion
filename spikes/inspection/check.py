@@ -1020,6 +1020,130 @@ def check_observed_host_fault():
     host.close()
 
 
+def check_host_recovery():
+    """Exercise both schedules immediately after a caught fault and a host-performed reset."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from spikes.inspection.host import HostAdapter
+
+    for notify, first_pick in ((True, 0), (True, 1), (False, 0)):
+        root = fixtures.build(fixtures.FalliblePick)
+        host = HostAdapter(observe_calls=True)
+        session = Session(host)
+        request = {"probes": [{"id": name, "path": f"root/{name}", "port": "y"} for name in ("a", "b")]}
+        host.progress(root, "pick", 0, None)
+        session.observe(request)
+        for tick in (1, 2):
+            root.pick = tick - 1
+            root.run()
+            host.progress(root, "pick", tick, None)
+        before = session.observe(request)
+        root.writer.poison = True
+        try:
+            root.run()
+        except RuntimeError as error:
+            report("the recovery starts with a partial write", root.writer.y.ravel().tolist() == [9.0, 1.0], str(error))
+            root.writer.poison = False
+            root.reset()
+        else:
+            raise AssertionError("the fixture must fault before the recovery")
+        if notify:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                refused = pool.submit(host.note_reset).exception()
+            host.note_reset()
+            cleared = session.observe({**request, **cursor(before)})
+            report(
+                "only the host thread can report reset; it clears both outputs immediately",
+                isinstance(refused, RuntimeError)
+                and cleared["position"]["tick"] == 2
+                and not cleared["trace"]
+                and all(frame(cleared, name)[0] == "unrun" for name in ("a", "b")),
+            )
+        root.pick = first_pick
+        root.run()
+        host.progress(root, "pick", 3, None)
+        after = session.observe(request)
+        produced, skipped = ("a", "b") if first_pick == 0 else ("b", "a")
+        report(
+            f"the first recovered iteration stamps {produced} exactly (reset reported: {notify})",
+            frame(after, produced) == (None, 3, [1.0, 1.0])
+            and frame(after, skipped)[1] is None
+            and (not notify or frame(after, skipped)[0] == "unrun")
+            and bool(after["trace"]),
+        )
+        root.pick = 1 - first_pick
+        root.run()
+        host.progress(root, "pick", 4, None)
+        after = session.observe(request)
+        report(
+            "the previously skipped child earns its own stamp",
+            frame(after, skipped)[1] == 4 and frame(after, produced)[1] == 3,
+        )
+        host.close()
+
+
+def check_host_count_alignment():
+    """Degrade conservatively for split phases and align subsequent ordinary runs to host numbering."""
+    from graphion.dsp.blocks.frame_delay import FrameDelay
+    from spikes.inspection.host import HostAdapter
+
+    root = fixtures.build(FrameDelay)
+    root.x = np.ones((1, 2))
+    host = HostAdapter(observe_calls=True)
+    session = Session(host)
+    request = {"probes": [{"id": "y", "path": "root", "port": "y"}]}
+    host.progress(root, "delay", 0, None)
+    session.observe(request)
+    root.run_output()
+    root.run_update()
+    host.progress(root, "delay", 10, None)
+    split = session.observe(request)
+    root.run()
+    host.progress(root, "delay", 11, None)
+    aligned = session.observe(request)
+    root.run()
+    host.progress(root, "delay", 20, None)
+    different = session.observe(request)
+    root.run()
+    host.progress(root, "delay", 21, None)
+    report(
+        "split phases and custom host counts publish unknown stamps, then recover exact evidence",
+        split["position"]["tick"] == 10
+        and frame(split, "y")[1] is None
+        and not split["trace"]
+        and frame(aligned, "y")[1] == 11
+        and different["position"]["tick"] == 20
+        and frame(different, "y")[1] is None
+        and not different["trace"]
+        and frame(session.observe(request), "y")[1] == 21,
+    )
+    host.close()
+
+    for observe in (False, True):
+        host = HostAdapter(observe_calls=observe)
+        session = Session(host)
+        host.progress(root, "delay", 0, None)
+        session.observe(request)
+        root.run()
+        host.progress(root, "delay", 1, None)
+        root.reset()
+        host.note_reset(frame=0)
+        reset = session.observe(request)
+        root.run()
+        host.progress(root, "delay", 1, None)
+        first = session.observe(request)
+        root.run()
+        host.progress(root, "delay", 2, None)
+        report(
+            f"a reset can restart the host clock at zero (observe_calls={observe})",
+            reset["position"]["tick"] == 0
+            and frame(reset, "y")[0] == "unrun"
+            and frame(first, "y")[1] == 1
+            and frame(session.observe(request), "y")[1] == (2 if observe else None),
+        )
+        host.close()
+
+
 def check_old_recording():
     """Check that a recording in the previous format is refused when its manifest loads."""
     with tempfile.TemporaryDirectory() as directory:
@@ -2124,6 +2248,8 @@ def main():
     check_mixed_ownership()
     check_observed_host()
     check_observed_host_fault()
+    check_host_recovery()
+    check_host_count_alignment()
     check_host_profiler()
     check_trace_off_paused()
     check_first_call_paused()

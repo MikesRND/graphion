@@ -76,6 +76,16 @@ producer raises during a write, the host can call `host.fail(error)` and keep
 serving the context. The fault publication retains the previous safe samples,
 state, stamps and calls.
 
+If the script catches an exception and resets the model, call `host.note_reset()`
+on the host thread immediately after `root.reset()`. This clears production
+evidence, publishes the reset state and preserves the completed count. Pass
+`frame=0` if the script also restarts its counter. A failed attempt consumes
+no completed tick. A child that runs in the first successful iteration after
+the reset earns that iteration's stamp; a skipped child remains unrun.
+Split root phases or a differing progress count publish unknown stamps and
+discard unattributable calls. The host count becomes the baseline for the
+next successful root run.
+
 The inspector and footer report “not observed” when call records are
 unavailable. An absent block is reported as “not called” only for a complete
 root call trace. The model uses the same importable block definitions in

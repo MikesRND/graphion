@@ -77,7 +77,7 @@ class Observer:
         self.on_superseded = on_superseded
         self.root = root
         self._paths = paths
-        # A continuously observed host can publish sparsely: each outer root.run starts one tick.
+        # For a continuously observed host, tick counts completed outer root.run calls.
         self._count_root_runs = count_root_runs
         self.tick = 0
         self.trace = False
@@ -161,6 +161,16 @@ class Observer:
         if not self.watching:
             self.unobserved()
 
+    def align_host_tick(self, frame):
+        """Reconcile evidence at a host safe point against the host's completed count."""
+        if self._stack:
+            # The script is between calls. Any remaining entries unwound without returning.
+            self._discard_above(-1)
+        if not self.owner or self.tick != frame:
+            self.unobserved()
+            self.spans = []
+            self.tick = frame
+
     def unobserved(self):
         """Record that execution passed through an interval nobody watched."""
         self.blind = True
@@ -229,6 +239,11 @@ class Observer:
 
     def _discard_above(self, depth):
         """Drop entries above ``depth``: they raised and their caller caught it."""
+        if self._count_root_runs and depth == -1 and self._stack:
+            # The entire attempt unwound. A child that returned before the fault can
+            # contain new bytes, but its provisional stamp belongs to no completed tick.
+            self.stamps = {path: stamp for path, stamp in self.stamps.items() if stamp <= self.tick}
+            self.spans = []
         while len(self._stack) > depth + 1:
             _, path, _, span, *_ = self._pop()
             self._raised(path)
@@ -290,8 +305,7 @@ class Observer:
             return
         entry = self._entries[code]
         self._reconcile(frame)
-        if self._count_root_runs and path == "root" and entry == "run" and not self._stack:
-            self.tick += 1
+        if self._count_root_runs and not self._stack:
             self.spans = []
         # The root's own call is the iteration itself; pausing there would stop before anything ran.
         if self.pause is not None and self._stack:
@@ -336,6 +350,13 @@ class Observer:
         if entry in _PRODUCING:
             self.verified.add(path)
             self.uncertain.discard(path)
-            self.stamps[path] = self.tick
+            self.stamps[path] = self.tick + 1 if self._count_root_runs else self.tick
+        if not stack and self._count_root_runs:
+            if path == "root" and entry == "run":
+                self.tick += 1
+            else:
+                # Standalone phases and child calls do not identify a host iteration.
+                self.unobserved()
+                self.spans = []
         if not stack and path == "root":
             self._root_done()
