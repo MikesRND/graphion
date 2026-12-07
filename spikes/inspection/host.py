@@ -227,7 +227,14 @@ class HostAdapter:
                 self._swap(attached, latest.frames, latest.values, latest.position, latest.spans)
 
     def note_reset(self, frame=None):
-        """Report a script-performed reset at a safe point; pass frame if the host changed its count."""
+        """Report a script-performed reset at a safe point; pass frame if the host changed its count.
+
+        An observed host has already retired the evidence, since its observer saw
+        the reset itself. Reporting publishes that now, not at the next progress
+        callback, and is the only notice an unobserved host gets. Report only a
+        reset that returned: this clears every block, including one a failed
+        reset never reached.
+        """
         self._transition("reset")
         latest = self._published[1]
         observer = self._observer

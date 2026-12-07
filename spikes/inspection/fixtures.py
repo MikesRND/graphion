@@ -71,6 +71,31 @@ class FalliblePick(Pick):
         self.writer.run()
 
 
+class Brittle(Count):
+    """Count calls like ``Count``; while ``refuse`` is set, the reset hook raises."""
+
+    refuse: bool = Control(default=False)
+
+    def reset(self):
+        """Fail on request, after the framework has already restored this block's State."""
+        if self.refuse:
+            raise RuntimeError("deliberate fault in a reset hook")
+
+
+class BrittlePair(Block):
+    """Run ``a`` then ``b``; a reset reaches ``a`` first, so a failure there leaves ``b`` untouched."""
+
+    def build(self):
+        """Register the child whose reset can fail ahead of its sibling."""
+        self.a = self.child("a", Brittle())
+        self.b = self.child("b", Count())
+
+    def process(self):
+        """Run both children."""
+        self.a.run()
+        self.b.run()
+
+
 class Schedule(Block):
     """Schedule a FrameDelay's output and update in different ticks, and run other children unevenly.
 

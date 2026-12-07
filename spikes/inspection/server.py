@@ -209,8 +209,9 @@ def inspect_host(name, port=8765, *, observe_calls=False):
     starting at zero before the first run. Use None for an unknown total.
     With observe_calls=True, each outer root.run() counts as one iteration;
     progress can publish less often. A differing host count discards that
-    interval's stamps and trace. Call host.note_reset() after a script-owned
-    reset, passing frame if the script restarts its iteration numbering.
+    interval's stamps and trace. A script-owned reset is seen and retires
+    earlier evidence; host.note_reset() publishes that at once, and takes
+    frame if the script restarts its iteration numbering.
     Snapshots include stamps and the most
     recent iteration's call records. Execution remains script-owned.
     A finite loop can call host.finish() and keep the context open to inspect

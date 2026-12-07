@@ -21,6 +21,16 @@ run while nobody watched, is "production unverified" rather than "unrun".
 The first root iteration after attachment and after every reset is observed
 even with tracing off, so a probe added later can show an output that was
 produced once. After that, calls are observed only while tracing is on.
+
+A live adapter performs every reset itself and reports it with ``reset()``. A
+script that owns its loop resets its own model, and may not say so. An
+observer that counts root runs therefore also watches the framework's reset
+entry, so a stamp earned before a reset is never shown after it. Evidence is
+withdrawn block by block as the reset reaches each one, and a block reads
+"unrun" only once its own reset has returned, and keeps reading it until it
+runs or an unwatched interval passes. A block whose reset started and raised
+is "production unverified". A block the reset never reached keeps what it
+had.
 """
 
 import sys
@@ -32,6 +42,9 @@ UNVERIFIED = "production unverified"
 
 # Successful returns from these entries produce outputs; run_update only advances State.
 _PRODUCING = frozenset({"run", "run_output"})
+
+# Not a run entry: seen only to withdraw evidence, never traced or stamped.
+_RESET = "reset"
 
 # Callbacks and event masks on Block's run entries belong to the interpreter, not
 # to an observer. Only the observer named here may change them, so closing one
@@ -88,6 +101,9 @@ class Observer:
         # Producers that raised part-way without ever completing: they may have written bytes.
         self.uncertain = set()
         self.blind = False
+        # Blocks whose own reset was seen to return since the last unwatched interval: known
+        # unrun even while ``blind`` says the rest of the model may have run unseen.
+        self.cleared = set()
         self.first = True
         self.watching = False
         self._stack = []
@@ -102,6 +118,10 @@ class Observer:
             Block.run_output.__code__: "run_output",
             Block.run_update.__code__: "run_update",
         }
+        if count_root_runs:
+            # Every reset of a node passes through here once, whether or not its class has a reset
+            # hook; the public ``reset`` is a different function on each class that defines one.
+            self._entries[Block._reset.__code__] = _RESET
         if _owner is not None:
             _owner._superseded()
         _owner = self
@@ -142,6 +162,9 @@ class Observer:
     def _superseded(self):
         """Give up observing; a newer observer owns the interpreter's callbacks and masks now."""
         global _owner
+        # While this observer still owns them. Its successor clears only the entries it watches
+        # itself, and would be handed events for any other entry left switched on here.
+        self._set_events(False)
         _owner = None
         self._watch(False)
         if self.on_superseded is not None:
@@ -175,6 +198,7 @@ class Observer:
         """Record that execution passed through an interval nobody watched."""
         self.blind = True
         self.stamps.clear()
+        self.cleared.clear()
         self._release()
 
     def fault(self):
@@ -189,10 +213,36 @@ class Observer:
         self.verified.clear()
         self.stamps.clear()
         self.uncertain.clear()
+        self.cleared.clear()
         self.blind = False
         self.first = True
         self.spans = []
         self._release()
+
+    def _reset_began(self, path):
+        """Withdraw one block's evidence as a reset the script performed reaches it.
+
+        Only this block: the framework resets its children through the same
+        entry, so each is seen in turn, and one the reset never reaches keeps
+        what it had. Until the reset returns nobody can say how far it got.
+        The count of completed root runs is the host's and is left alone.
+        """
+        self.verified.discard(path)
+        self.stamps.pop(path, None)
+        self.cleared.discard(path)
+        self.uncertain.add(path)
+
+    def _reset_returned(self, path):
+        """Record that one block's reset completed, so the absence of a stamp means unrun again."""
+        self.uncertain.discard(path)
+        if path == "root":
+            # Every block below returned first, and nothing ran unseen since the reset began.
+            self.blind = False
+            self.cleared.clear()
+            self.spans = []
+        elif self.blind:
+            # The rest of the model may still have run unseen; this block is known not to have.
+            self.cleared.add(path)
 
     def close(self):
         """Release this observer; the interpreter's monitoring is touched only if it is still the owner.
@@ -256,7 +306,8 @@ class Observer:
         if path in self.verified:
             return True, None if path in self._open else self.stamps.get(path), None
         # An open first call may already have written part of its outputs.
-        unverified = self.blind or path in self.uncertain or path in self._open
+        unseen = self.blind and path not in self.cleared
+        unverified = unseen or path in self.uncertain or path in self._open
         return False, None, UNVERIFIED if unverified else UNRUN
 
     # --------------------------------------------------------------- callbacks
@@ -305,6 +356,9 @@ class Observer:
             return
         entry = self._entries[code]
         self._reconcile(frame)
+        if entry is _RESET:
+            self._reset_began(path)
+            return
         if self._count_root_runs and not self._stack:
             self.spans = []
         # The root's own call is the iteration itself; pausing there would stop before anything ran.
@@ -333,6 +387,12 @@ class Observer:
 
     def _call_return(self, code, offset, retval):
         frame = sys._getframe(1)
+        if self._entries[code] is _RESET:
+            # A reset that raises reports no return, so its block stays unverified.
+            path = self._paths.get(id(frame.f_locals.get("self")))
+            if path is not None:
+                self._reset_returned(path)
+            return
         stack = self._stack
         for depth in range(len(stack) - 1, -1, -1):
             if stack[depth][0] is frame:

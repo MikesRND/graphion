@@ -76,12 +76,28 @@ producer raises during a write, the host can call `host.fail(error)` and keep
 serving the context. The fault publication retains the previous safe samples,
 state, stamps and calls.
 
-If the script catches an exception and resets the model, call `host.note_reset()`
-on the host thread immediately after `root.reset()`. This clears production
-evidence, publishes the reset state and preserves the completed count. Pass
-`frame=0` if the script also restarts its counter. A failed attempt consumes
-no completed tick. A child that runs in the first successful iteration after
-the reset earns that iteration's stamp; a skipped child remains unrun.
+With `observe_calls=True` the observer also sees the script's own
+`root.reset()`, or a reset of one child, and retires the evidence of each
+block as the reset reaches it. A stamp earned before a reset is never shown
+after it, whether or not the script says anything. A reset can raise
+part-way, so each block reports what happened to it:
+
+- a block whose reset returned is "unrun";
+- a block whose reset started and raised is "production unverified";
+- a block the reset never reached keeps its samples and stamp.
+
+A failure in the second child therefore leaves the first "unrun", the second
+and their parent "production unverified", and a third untouched. That watch
+sits on the reset entry, so ordinary runs emit no additional monitoring
+events.
+
+`host.note_reset()`, called on the host thread right after a `root.reset()`
+that returned, is still worth calling. It publishes the cleared state at once
+instead of at the next progress callback, and `frame=0` tells the inspector
+that the script restarted its counter. Without `observe_calls` it is the only way the
+inspector learns of a reset. A failed attempt consumes no completed tick. A
+child that runs in the first successful iteration after the reset earns that
+iteration's stamp; a skipped child remains unrun.
 Split root phases or a differing progress count publish unknown stamps and
 discard unattributable calls. The host count becomes the baseline for the
 next successful root run.

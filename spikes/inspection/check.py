@@ -5,6 +5,7 @@
 Each check prints PASS or FAIL; the process exits nonzero on any failure.
 """
 
+import contextlib
 import enum
 import json
 import subprocess
@@ -1080,6 +1081,119 @@ def check_host_recovery():
             frame(after, skipped)[1] == 4 and frame(after, produced)[1] == 3,
         )
         host.close()
+
+
+def check_host_unreported_reset():
+    """Check that a reset the script never reports still retires every stamp earned before it."""
+    from spikes.inspection.host import HostAdapter
+
+    root = fixtures.build(fixtures.Pick)
+    host = HostAdapter(observe_calls=True)
+    session = Session(host)
+    request = {"probes": [{"id": name, "path": f"root/{name}", "port": "y"} for name in ("a", "b")]}
+    host.progress(root, "pick", 0, None)
+    session.observe(request)
+    for tick in (1, 2):
+        root.pick = tick - 1
+        root.run()
+        host.progress(root, "pick", tick, None)
+    before = session.observe(request)
+    # No fault and no note_reset(): b neither runs again nor unwinds, so only the reset itself can retire its stamp.
+    root.reset()
+    root.pick = 0
+    root.run()
+    host.progress(root, "pick", 3, None)
+    after = session.observe(request)
+    report(
+        "an unreported reset retires the stamp of a child that is then skipped",
+        (frame(before, "a")[1], frame(before, "b")[1]) == (1, 2)
+        and frame(after, "a")[:2] == (None, 3)
+        and frame(after, "b")[:2] == ("unrun", None)
+        and [span["path"] for span in after["trace"]] == ["root", "root/a"],
+        f"b after the reset: {frame(after, 'b')[:2]}",
+    )
+    root.pick = 1
+    root.run()
+    host.progress(root, "pick", 4, None)
+    # A script may reset one branch on its own; its sibling's evidence is untouched.
+    root.a.reset()
+    host.progress(root, "pick", 4, None)
+    branch = session.observe(request)
+    report(
+        "a reset of one child retires that child's evidence only",
+        frame(branch, "a")[:2] == ("unrun", None) and frame(branch, "b")[:2] == (None, 4),
+        f"a {frame(branch, 'a')[:2]}, b {frame(branch, 'b')[:2]}",
+    )
+    host.close()
+
+
+def check_host_reset_edges():
+    """Check a script reset that fails part-way, and a live model's reset after it supersedes an observed host."""
+    from graphion.profile.numpy_frame.block import Block
+    from spikes.inspection.host import HostAdapter
+
+    root = fixtures.build(fixtures.BrittlePair)
+    host = HostAdapter(observe_calls=True)
+    session = Session(host)
+    request = {"probes": [{"id": name, "path": f"root/{name}", "port": "y"} for name in ("a", "b")]}
+    host.progress(root, "pair", 0, None)
+    session.observe(request)
+    root.run()
+    host.progress(root, "pair", 1, None)
+    root.a.refuse = True
+    with contextlib.suppress(RuntimeError):
+        root.reset()
+    host.progress(root, "pair", 1, None)
+    failed = session.observe(request)
+    report(
+        "a reset that fails in one child leaves it unverified and its unreached sibling stamped",
+        frame(failed, "a")[:2] == ("production unverified", None) and frame(failed, "b") == (None, 1, [1.0, 1.0]),
+        f"a {frame(failed, 'a')[:2]}, b {frame(failed, 'b')}",
+    )
+    root.a.refuse = False
+    root.reset()
+    host.progress(root, "pair", 1, None)
+    healed = session.observe(request)
+    report(
+        "the reset that then succeeds leaves both children unrun",
+        frame(healed, "a")[:2] == ("unrun", None) and frame(healed, "b")[:2] == ("unrun", None),
+        f"a {frame(healed, 'a')[:2]}, b {frame(healed, 'b')[:2]}",
+    )
+
+    # A count the observer cannot match leaves it unsure what ran, which one child's reset then settles for that child.
+    host.progress(root, "pair", 10, None)
+    root.run()
+    host.progress(root, "pair", 11, None)
+    root.a.reset()
+    host.progress(root, "pair", 11, None)
+    branch = session.observe(request)
+    host.progress(root, "pair", 20, None)
+    unseen = session.observe(request)
+    report(
+        "after a count mismatch, a child whose reset returned is unrun until the next unwatched interval",
+        frame(branch, "a")[:2] == ("unrun", None)
+        and frame(branch, "b")[:2] == (None, 11)
+        and frame(unseen, "a")[:2] == ("production unverified", None),
+        f"a {frame(branch, 'a')[:2]}, b {frame(branch, 'b')[:2]}, then a {frame(unseen, 'a')[:2]}",
+    )
+
+    # The host's observer watched the reset entry; a live observer has no use for it and must not be handed it.
+    tool = host._observer._tool
+    live = attach(fixtures.build(fixtures.Count), "live")
+    mask = sys.monitoring.get_local_events(tool, Block._reset.__code__)
+    error = None
+    try:
+        live.reset()
+    except KeyError as raised:
+        error = raised
+    seen = live.advance({"probes": [{"id": "y", "path": "root", "port": "y"}]})
+    report(
+        "a live model that supersedes an observed host resets and runs",
+        mask == 0 and error is None and frame(seen, "y")[:2] == (None, 1),
+        f"reset entry mask {mask}, reset raised {error!r}, y {frame(seen, 'y')[:2]}",
+    )
+    live.adapter.close()
+    host.close()
 
 
 def check_host_count_alignment():
@@ -2286,6 +2400,8 @@ def main():
     check_observed_host()
     check_observed_host_fault()
     check_host_recovery()
+    check_host_unreported_reset()
+    check_host_reset_edges()
     check_host_count_alignment()
     check_host_profiler()
     check_trace_off_paused()
