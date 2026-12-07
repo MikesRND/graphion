@@ -215,11 +215,60 @@ class Poison(Block):
         self.ones.run()
 
 
+class Rows(Block):
+    """Write its row number into each of four rows, and ten times its index into each of four elements."""
+
+    y: Array = Out(4, N)
+    v: Array = Out(4)
+
+    def process(self):
+        """Write the row numbers and the scaled indices."""
+        self.y[...] = np.arange(4)[:, None]
+        self.v[...] = 10 * np.arange(4)
+
+
+class Reader(Block):
+    """Declare two rows, two elements and a scalar, and do nothing with them."""
+
+    x: Array = In(2, N)
+    v: Array = In(2)
+    s: Array = In()
+
+    def process(self):
+        """Leave the inputs alone; the checks only probe them."""
+
+
+class Selections(Block):
+    """Wire a reader to a row range of a producer, on a port with a channel axis and on one without."""
+
+    s: Array = In()
+
+    def build(self):
+        """Feed the reader rows 1 to 2 of ``y``, elements 2 to 3 of ``v`` and the root's scalar."""
+        self.src = self.child("src", Rows())
+        self.sink = self.child("sink", Reader())
+        self.connect(self.src, "y", self.sink, "x", channels=slice(1, 3))
+        self.connect(self.src, "v", self.sink, "v", channels=slice(2, 4))
+        self.connect(self, "s", self.sink, "s")
+
+    def process(self):
+        """Run both children."""
+        self.src.run()
+        self.sink.run()
+
+
 def build(cls):
     """Construct and set up one fixture model."""
     root = cls()
     root.setup(CTX)
+    if cls is Selections:
+        root.s = np.array(3.5)
     return root
+
+
+def selections():
+    """Build the Selections model; a factory a model reference can name."""
+    return build(Selections)
 
 
 def bound_ddc():

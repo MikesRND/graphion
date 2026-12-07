@@ -17,6 +17,7 @@ except by capability.
 """
 
 import json
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -43,8 +44,8 @@ class Recorder:
         self._lines = (self.directory / "ticks.jsonl").open("w")
         self._offset = 0
         doc = adapter.document()
-        # Record each signal once, at the terminal it resolves to; aliases read it on replay.
-        self._addresses = sorted(set(doc["endpoints"].values()))
+        # Record each signal once, whole, at the terminal it comes from; aliases and row ranges read it on replay.
+        self._addresses = document.terminals(doc)
         values = {}
         for block in doc["description"]["blocks"]:
             for name, value in block["parameters"].items():
@@ -103,7 +104,7 @@ class ReplayAdapter:
             raise ValueError(f"unsupported recording format {manifest.get('format')!r}")
         schema = manifest.get("document", {}).get("schema")
         if schema != document.SCHEMA:
-            # Replay reads signals through the document's endpoint map, which older documents lack.
+            # Replay reads signals through the document's sources, which older documents lack.
             raise ValueError(f"unsupported document schema {schema!r} in recording")
         self._values = manifest["values"]
         self._ticks = [json.loads(line) for line in (self.directory / "ticks.jsonl").read_text().splitlines() if line]
@@ -161,6 +162,7 @@ class ReplayAdapter:
             "trace": bool(record and record["spans"]),
             "total": len(self._ticks),
             "index": self._cursor,
+            "time": time.monotonic(),
         }
 
     def read(self, path, name, attachment=None):
@@ -173,20 +175,25 @@ class ReplayAdapter:
         record = self._record()
         if record is None:
             raise KeyError("before the first recorded tick")
-        entry = record["frames"][document.terminal(self._document, address)]
+        # A port is recorded at its terminals; only one that is the whole of one terminal reads back as an array.
+        sources = self._document["sources"].get(address, {"from": []})["from"]
+        whole = len(sources) == 1 and sources[0]["channels"] is None and sources[0]["source_channels"] is None
+        if not whole:
+            raise KeyError("not recorded as one signal")
+        entry = record["frames"][sources[0]["terminal"]]
         if "missing" in entry:
             raise KeyError(entry["missing"])
         return self._array(entry["at"])
 
-    def _frame(self, address, channel, record):
+    def _frame(self, terminal, row, record):
         if record is None:
             return Frame(missing="before the first recorded tick")
-        entry = record["frames"].get(document.terminal(self._document, address))
+        entry = record["frames"].get(terminal)
         if entry is None:
             return Frame(missing="not recorded")
         if "missing" in entry:
             return Frame(missing=entry["missing"])
-        return take(self._array(entry["at"]), channel, entry["stamp"])
+        return take(self._array(entry["at"]), row, entry["stamp"])
 
     def snapshot(self, ports=(), blocks=(), since=None, attachment=None):
         """Return the snapshot at the cursor, or None when ``since`` already names it.

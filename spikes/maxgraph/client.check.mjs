@@ -13,9 +13,9 @@ const report = (name, ok, detail = '') => {
 };
 
 // An observation body as the server writes it: a length-prefixed JSON header and no frames.
-function body(attachment, serial) {
+function body(attachment, serial, position = { tick: serial }) {
   const header = new TextEncoder().encode(
-    JSON.stringify({ attachment, serial, position: { tick: serial }, frames: {}, arrays: {}, live: null, trace: [], trace_partial: false }),
+    JSON.stringify({ attachment, serial, position, frames: {}, arrays: {}, live: null, trace: [], trace_partial: false }),
   );
   const buffer = new ArrayBuffer(4 + header.length);
   new DataView(buffer).setUint32(0, header.length, true);
@@ -165,6 +165,64 @@ await settle();
 answer(0, { status: 400, json: { error: 'Unsupported: the host failed before attaching a model: ValueError: need a positive even bit frame size' } });
 const failure = await started;
 report('a host that failed before attaching anything is reported as it failed', failure instanceof Error && !(failure instanceof PendingError) && /ValueError: need a positive even/.test(failure.message), failure?.message);
+
+// The tick rate: each client measures it from the positions it accepted, on the server's clock.
+const meter = new Client();
+const ask = async (attachment, serial, position) => {
+  const asked = meter.observe(watch);
+  answer(pending.length - 1, { buffer: body(attachment, serial, position) });
+  await asked;
+  return meter.rate;
+};
+const running = (tick, time) => ({ state: 'running', tick, time });
+const idle = (tick, time) => ({ state: 'idle', tick, time });
+fetched = meter.document();
+answer(pending.length - 1, { json: doc('R') });
+await fetched;
+const rates = [
+  await ask('R', 1, idle(0, 0)),
+  await ask('R', 2, running(0, 120)),
+  await ask('R', 3, running(250, 120.25)),
+  await ask('R', 4, idle(1000, 121)),
+  await ask('R', 5, running(1000, 240)),
+  await ask('R', 6, running(1250, 240.25)),
+  await ask('R', 7, running(0, 240.5)),
+];
+report(
+  'the tick rate counts only running time, after a long pause too, and starts again after a reset',
+  rates.join() === [null, null, 1000, null, null, 1000, null].join(),
+  rates.join(),
+);
+
+// A request from R is held while the host replaces R with S and S establishes a rate; then R's answer arrives.
+const held = meter.observe(watch);
+const crossing = meter.observe(watch);
+answer(pending.length - 1, { buffer: body('S', 1, running(0, 300)) });
+await crossing;
+await settle();
+answer(pending.length - 1, { json: doc('S') });
+await settle();
+const established = [await ask('S', 1, running(0, 300)), await ask('S', 2, running(250, 300.25))];
+answer(0, { buffer: body('R', 8, running(5000, 250)) });
+const late = await held;
+await settle();
+answer(pending.length - 1, { json: doc('S') });
+await settle();
+const kept = meter.rate;
+const next = await ask('S', 3, running(500, 300.5));
+report(
+  "a late answer about an earlier attachment leaves the current attachment's rate alone",
+  meter.attachment === 'S' && established.join() === ',1000' && late === null && kept === 1000 && next === 1000,
+  `${established.join()} → ${kept} → ${next}`,
+);
+
+// Within one attachment, an older answer that arrives late is not applied, so it cannot restart the rate.
+const behind = meter.observe(watch);
+const ahead = await ask('S', 5, running(1000, 301));
+answer(0, { buffer: body('S', 4, running(750, 300.75)) });
+const stale = await behind;
+const after = await ask('S', 6, running(1250, 301.25));
+report('a late, older answer within one attachment does not restart the rate', ahead === 1000 && stale === null && after === 1000, `${ahead} → ${after}`);
 
 console.log(`${results.filter(Boolean).length} of ${results.length} checks passed`);
 process.exit(results.every(Boolean) ? 0 : 1);

@@ -6,7 +6,7 @@ offers one hook: a progress callback between iterations. This adapter is fed
 from that hook and nothing else:
 
 - A callback naming a root it has not seen attaches it: the core resolves its
-  endpoints, a new document is composed under a freshly minted attachment id,
+  sources, a new document is composed under a freshly minted attachment id,
   and the shared observer is armed for the root's first iteration. That
   observation ends when the root's first ``run()`` returns, since the next
   callback may come many iterations later.
@@ -36,9 +36,9 @@ from spikes.inspection.adapter import (
     Stale,
     Unsupported,
     copy_values,
-    endpoint_map,
     gather_facts,
     presence,
+    source_map,
 )
 from spikes.inspection.observer import Observer
 from spikes.inspection.snapshots import Frame, Snapshot, take
@@ -67,7 +67,7 @@ HISTORY = 64
 class _Attachment:
     """One attached root: its document is fixed once attached, and it has its own leases.
 
-    Leases are keyed by endpoints resolved against this attachment's document.
+    Leases are keyed by signals resolved against this attachment's document.
     A request resolved against an earlier root therefore never renews a lease
     here, so it cannot make the current root copy a signal under a key that
     root would not resolve to. A client rebinding to a new root is copied from
@@ -79,12 +79,12 @@ class _Attachment:
 
         self.root = root
         self.label = label
+        self.superseded = False
         self.blocks = dict(walk_blocks(root))
         description = root.describe()
-        self.endpoints = endpoint_map(root, self.blocks)
         self.document = document.compose(
             description,
-            self.endpoints,
+            source_map(root, self.blocks),
             gather_facts(self.blocks, description),
             capabilities,
             name,
@@ -97,7 +97,7 @@ class _Attachment:
         self._blocks = {}
 
     def lease(self, ports, blocks):
-        """Renew the lease of each resolved endpoint and inspected block."""
+        """Renew the lease of each resolved signal and inspected block."""
         expiry = time.monotonic() + LEASE_SECONDS
         with self._lock:
             for key in ports:
@@ -106,7 +106,7 @@ class _Attachment:
                 self._blocks[path] = expiry
 
     def watched(self):
-        """Drop lapsed leases; return the endpoints and blocks still watched."""
+        """Drop lapsed leases; return the signals and blocks still watched."""
         now = time.monotonic()
         with self._lock:
             for table in (self._ports, self._blocks):
@@ -118,7 +118,7 @@ class _Attachment:
 class HostAdapter:
     """Observe a host-driven model through its progress callback; read-only.
 
-    The host's thread is the only publisher, and the only one to move the
+    The host's thread alone copies samples and moves the
     lifecycle in ``TRANSITIONS``. Each publication is one reference to an
     attachment and a snapshot of it, so a request thread reads the document,
     position and frames of one root, never a mix of two.
@@ -191,11 +191,22 @@ class HostAdapter:
         attached = _Attachment(root, label, self.capabilities, self.name)
         if self._observer is not None:
             self._observer.close()
-        self._observer = Observer(root, {id(block): path for path, block in attached.blocks.items()})
+        self._observer = Observer(
+            root, {id(block): path for path, block in attached.blocks.items()}, lambda: self._lost_observation(attached)
+        )
         # Arms the first-iteration observation; it ends at the root's first return.
         self._observer.begin(1)
         self._attached = attached
         return attached
+
+    def _lost_observation(self, attached):
+        # A takeover can occur between progress callbacks. Publish only the changed status,
+        # reusing the last safe copies without touching the root from the new observer's thread.
+        with self._news:
+            attached.superseded = True
+            if self._published and self._published[0] is attached:
+                latest = self._published[1]
+                self._swap(attached, latest.frames, latest.values, latest.position)
 
     def finish(self):
         """Note that the host is done with its last root; publish that once and keep serving it."""
@@ -233,6 +244,8 @@ class HostAdapter:
             "total": frames,
             "index": frame,
             "label": attached.label,
+            # When the host reported this frame; the terminal publication keeps the last one's time.
+            "time": time.monotonic(),
         }
 
     def _publish(self, attached, frame, frames):
@@ -243,27 +256,30 @@ class HostAdapter:
         self._swap(attached, frames_out, values, self._position(attached, frame, frames))
 
     def _swap(self, attached, frames, values, position):
-        self._serial += 1
-        snapshot = Snapshot(
-            self._serial,
-            self._serial,
-            time.monotonic(),
-            position,
-            [],
-            False,
-            frames,
-            values,
-            attachment=attached.id,
-        )
-        self._published = (attached, snapshot)
         with self._news:
+            # A concurrent takeover can publish between capture and swap. Its status is
+            # permanent for this attachment, including the final publication.
+            position = {**position, "observation": "superseded" if attached.superseded else "owner"}
+            self._serial += 1
+            snapshot = Snapshot(
+                self._serial,
+                self._serial,
+                time.monotonic(),
+                position,
+                [],
+                False,
+                frames,
+                values,
+                attachment=attached.id,
+            )
+            self._published = (attached, snapshot)
             self._news.notify_all()
 
-    def _frame(self, attached, address, channel):
-        array, stamp, missing = presence(attached.blocks, attached.document, self._observer, address)
+    def _frame(self, attached, terminal, row):
+        array, stamp, missing = presence(attached.blocks, self._observer, terminal)
         if missing is not None:
             return Frame(missing=missing)
-        frame = take(array, channel, stamp)
+        frame = take(array, row, stamp)
         if frame.data is not None:
             self.copies += 1
         return frame
@@ -305,7 +321,15 @@ class HostAdapter:
         """Return the newest snapshot's position."""
         latest = self._latest
         if latest is None:
-            return {"tick": 0, "attempt": None, "state": self._state, "at": None, "error": self._error, "trace": False}
+            return {
+                "tick": 0,
+                "attempt": None,
+                "state": self._state,
+                "at": None,
+                "error": self._error,
+                "trace": False,
+                "time": time.monotonic(),
+            }
         return latest.position
 
     def read(self, path, name, attachment=None):

@@ -1,13 +1,75 @@
 // What a host says about one probed frame, shared by the diagram page and a popped-out scope.
 
 import { type Signal, stats } from './dsp';
-import type { BlockRecord, FrameMeta, Freshness, ModelResponse, Observation, Position, Probe, View } from './types';
+import type { BlockRecord, Bounds, Declaration, DimRecord, FrameMeta, Freshness, ModelResponse, Observation, Position, Probe, View } from './types';
+
+/** Explain the permanent loss of monitoring on a live or host-driven attachment. */
+export function observationNotice(position: Position): string {
+  return position.observation === 'superseded'
+    ? 'Another inspected model in this process took over call observation. New calls and output freshness can no longer be verified for this model.'
+    : '';
+}
 
 export type Definition = BlockRecord['definition'];
 
 /** The definition of the block a probe names, to rebind it by when the model is replaced. */
 export function definitionOf(model: ModelResponse, path: string): Definition | null {
   return model.description.blocks.find((b) => b.path === path)?.definition ?? null;
+}
+
+/** A dimension as text: a resolved size, or the symbols it is declared with. */
+export function dimText(dim: DimRecord): string {
+  switch (dim.kind) {
+    case 'resolved':
+      return String(dim.value);
+    case 'fraction':
+      return dim.denominator === 1 ? String(dim.numerator) : `${dim.numerator}/${dim.denominator}`;
+    case 'expression':
+      return `${dimText(dim.left)}${dim.operator === 'multiply' ? '·' : '/'}${dimText(dim.right)}`;
+    default:
+      return dim.name;
+  }
+}
+
+/** How many channels a connection end selects, when its bounds are resolved. */
+export function boundsCount(bounds: Bounds): number | null {
+  return bounds?.start.kind === 'resolved' && bounds.stop.kind === 'resolved' ? bounds.stop.value - bounds.start.value : null;
+}
+
+/** A channel range as a reader counts it: 'channel 2', 'channels 2–3', or the declared bounds while unresolved. */
+export function boundsText(bounds: Bounds, one = 'channel', many = 'channels'): string {
+  if (!bounds) return '';
+  if (bounds.start.kind !== 'resolved' || bounds.stop.kind !== 'resolved') return `${many} ${dimText(bounds.start)}:${dimText(bounds.stop)}`;
+  return rangeText(bounds.start.value, bounds.stop.value, one, many);
+}
+
+/** The half-open range [start, stop) named by its first and last member. */
+export function rangeText(start: number, stop: number, one = 'channel', many = 'channels'): string {
+  return stop - start === 1 ? `${one} ${start}` : `${many} ${start}–${stop - 1}`;
+}
+
+/**
+ * How many channels a port has to choose from: the size of its leading axis when it has two axes
+ * or more, and one otherwise, since a port without a channel axis is shown whole.
+ */
+export function channelsOf(decl: Declaration | undefined): number {
+  const dims = decl?.shape ?? [];
+  const first = dims.length >= 2 ? dims[0] : null;
+  return first?.kind === 'resolved' ? first.value : 1;
+}
+
+/** A scope with a lost channel offers the channels available on the current port. */
+export function showChannelOptions(select: HTMLSelectElement, decl: Declaration | undefined, channel: number) {
+  const count = channelsOf(decl);
+  const valid = Number.isSafeInteger(channel) && channel >= 0 && channel < count;
+  select.hidden = !decl || (count < 2 && valid);
+  select.replaceChildren();
+  if (!valid) {
+    const missing = new Option(`ch ${channel} (unavailable)`, '', true, true);
+    missing.disabled = true;
+    select.add(missing);
+  }
+  for (let i = 0; i < count; i++) select.add(new Option(`ch ${i}`, String(i), false, i === channel));
 }
 
 /**
@@ -21,10 +83,11 @@ export function probeProblem(model: ModelResponse, probe: Probe, definition: Def
   if (definition && !same) return `${probe.path} is now a ${block.definition.qualname}, not a ${definition.qualname}`;
   const decl = block.declarations.find((d) => d.name === probe.port);
   if (!decl || (decl.kind !== 'In' && decl.kind !== 'Out')) return `${probe.path} has no signal port ${probe.port}`;
-  // Only a two-dimensional port has channels; the first dimension counts them.
+  // Only a port with two axes or more has channels; the first dimension counts them.
   const dims = decl.shape ?? [];
-  const channels = dims.length === 2 ? dims[0] : null;
-  if (channels?.kind === 'resolved' ? probe.channel >= channels.value : dims.length !== 2 && probe.channel !== 0) {
+  const channels = dims.length >= 2 ? dims[0] : null;
+  if (!Number.isSafeInteger(probe.channel) || probe.channel < 0) return `invalid channel ${probe.channel}`;
+  if (channels?.kind === 'resolved' ? probe.channel >= channels.value : dims.length < 2 && probe.channel !== 0) {
     return `${probe.path}.${probe.port} has no channel ${probe.channel}`;
   }
   return null;

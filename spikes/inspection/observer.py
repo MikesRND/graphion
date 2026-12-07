@@ -68,12 +68,13 @@ class Observer:
     stops observing.
     """
 
-    def __init__(self, root, paths):
+    def __init__(self, root, paths, on_superseded=None):
         global _owner
         from graphion.profile.numpy_frame.block import Block
 
         # First, so a failure leaves every callback and mask in the interpreter as it was.
         self._tool = _acquire_tool()
+        self.on_superseded = on_superseded
         self.root = root
         self._paths = paths
         # The iteration in progress; the adapter sets it, since only it knows how many ran unobserved.
@@ -115,6 +116,11 @@ class Observer:
         """Say whether this observer currently owns the interpreter's monitoring."""
         return _owner is self
 
+    @property
+    def status(self):
+        """Report ownership independently of whether tracing is enabled."""
+        return "owner" if self.owner else "superseded"
+
     def _set_events(self, on):
         monitoring = sys.monitoring
         events = monitoring.events.PY_START | monitoring.events.PY_RETURN if on else monitoring.events.NO_EVENTS
@@ -137,6 +143,8 @@ class Observer:
         global _owner
         _owner = None
         self._watch(False)
+        if self.on_superseded is not None:
+            self.on_superseded()
 
     def set_trace(self, on):
         """Follow the user's trace setting; a pending first iteration stays observed regardless."""

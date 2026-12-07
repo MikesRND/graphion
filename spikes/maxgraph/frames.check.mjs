@@ -4,7 +4,7 @@
 //   node frames.check.mjs
 //
 // The positions and stamps are the ones spikes/inspection/check.py asserts the server sends.
-import { axesOf, definitionOf, frameNote, freshness, inBlockFor, probeProblem, shownTick } from './dist/frames.js';
+import { axesOf, boundsCount, boundsText, channelsOf, definitionOf, frameNote, freshness, inBlockFor, probeProblem, rangeText, shownTick } from './dist/frames.js';
 
 const results = [];
 const report = (name, ok, detail = '') => {
@@ -12,7 +12,7 @@ const report = (name, ok, detail = '') => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`);
 };
 const meta = (stamp) => ({ dtype: '<f8', shape: [1, 2], channel: 0, total: 2, count: 2, truncated: false, stamp });
-const position = (fields) => ({ at: null, error: null, trace: true, total: null, ticks_per_s: null, recording: null, attempt: null, ...fields });
+const position = (fields) => ({ at: null, error: null, trace: true, total: null, recording: null, attempt: null, ...fields });
 
 // A sibling fault in tick 2: one tick completed, tick 2 attempted.
 const faulted = position({ tick: 1, attempt: 2, state: 'faulted' });
@@ -61,6 +61,7 @@ report('a probe on the same definition, port and channel rebinds', probeProblem(
 const problems = [
   [doc('Tone', [resolved(2), resolved(64)], 1e6), probe('y', 0, 'root/gone'), /not in this model/],
   [doc('Noise', [resolved(2), resolved(64)], 1e6), probe('y'), /now a Noise, not a Tone/],
+  ...[-1, 0.5, Infinity, NaN].map((channel) => [before, probe('y', channel), /invalid channel/]),
   [before, probe('gain'), /no signal port gain/],
   [before, probe('z'), /no signal port z/],
   [doc('Tone', [resolved(1), resolved(64)], 1e6), probe('y', 1), /no channel 1/],
@@ -68,6 +69,22 @@ const problems = [
 ];
 const reasons = problems.map(([model, p]) => probeProblem(model, p, defn));
 report('a gone block, another definition, a non-signal or missing port and a lost channel are unavailable', reasons.every((r, i) => problems[i][2].test(r ?? '')), reasons.join(' | '));
+// Channels: a port with two axes or more counts them on its leading axis; any other is shown whole.
+const cube = doc('Tone', [resolved(3), resolved(4), resolved(8)], 1e6);
+const counts = [[resolved(6), resolved(256)], [resolved(3), resolved(4), resolved(8)], [resolved(64)], [], [{ kind: 'symbol', name: 'C' }, resolved(8)]].map((shape) => channelsOf({ shape }));
+report(
+  'a port offers its leading axis as channels only when it has a second axis',
+  counts.join() === '6,3,1,1,1' && probeProblem(cube, probe('y', 2), defn) === null && /no channel 3/.test(probeProblem(cube, probe('y', 3), defn) ?? ''),
+  counts.join(),
+);
+const bounds = (start, stop) => ({ start: resolved(start), stop: resolved(stop) });
+const symbolic = { start: { kind: 'symbol', name: 'C' }, stop: { kind: 'expression', operator: 'multiply', left: { kind: 'fraction', numerator: 2, denominator: 1 }, right: { kind: 'symbol', name: 'C' } } };
+const named = [boundsText(null), boundsText(bounds(2, 4)), boundsText(bounds(4, 5)), boundsText(bounds(4, 6), 'ch', 'ch'), boundsText(symbolic), rangeText(0, 2)];
+report(
+  'a channel range is named by its first and last channel, or by its declared bounds while unresolved',
+  named.join('|') === '|channels 2–3|channel 4|ch 4–5|channels C:2·C|channels 0–1' && boundsCount(bounds(2, 4)) === 2 && boundsCount(symbolic) === null && boundsCount(null) === null,
+  named.join(' | '),
+);
 const axes = axesOf(before, probe('y'));
 report(
   'axes change with shape or rate, not with nothing',

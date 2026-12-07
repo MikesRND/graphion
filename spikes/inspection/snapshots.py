@@ -21,7 +21,7 @@ MAX_SAMPLES = 1 << 16
 
 @dataclass(frozen=True)
 class Frame:
-    """One channel of one port with its nullable stamp, or the reason there is no data for it."""
+    """One row of one signal with its nullable stamp, or the reason there is no data for it."""
 
     data: np.ndarray | None = None
     dtype: str | None = None
@@ -46,30 +46,40 @@ class Frame:
         }
 
 
-def take(array, channel, stamp, limit=MAX_SAMPLES):
-    """Copy one channel of an array into a frame; this is the only copy a probe costs the target."""
+def take(array, row, stamp, limit=MAX_SAMPLES):
+    """Copy one row of a terminal's array into a frame; this is the only copy a probe costs the target.
+
+    ``row`` is the second half of a key from ``document.signal()``: an index
+    on the leading axis of an array with a channel axis, or, for an array
+    without one, ``None`` for all of it or the ``(start, stop)`` range of its
+    elements. Whatever follows the leading axis is sent flat.
+    """
     array = np.asarray(array)
-    if array.ndim == 2:
+    channel = 0
+    if isinstance(row, tuple):
+        part = array[row[0] : row[1]].reshape(-1)
+    elif array.ndim >= 2:
+        channel = 0 if row is None else row
         if not 0 <= channel < array.shape[0]:
             return Frame(missing=f"no channel {channel}; the port has {array.shape[0]}")
-        row = array[channel]
+        part = array[channel].reshape(-1)
     else:
-        row = array.reshape(-1)
-    facts = {"dtype": row.dtype.newbyteorder("<").str, "shape": tuple(array.shape), "channel": channel}
+        part = array.reshape(-1)
+    facts = {"dtype": part.dtype.newbyteorder("<").str, "shape": tuple(array.shape), "channel": channel}
     # A plain copy, so the frame never aliases the target's buffer. The wire format is
     # little-endian; converting is left to the rare big-endian array, because asking
     # NumPy for a conversion it does not need is many times slower than a copy.
-    data = row[:limit].copy()
+    data = part[:limit].copy()
     if data.dtype.byteorder == ">":
         data = data.astype(data.dtype.newbyteorder("<"))
-    return Frame(data=data, **facts, total=int(row.size), stamp=stamp)
+    return Frame(data=data, **facts, total=int(part.size), stamp=stamp)
 
 
 @dataclass(frozen=True)
 class Snapshot:
     """Everything a client may ask about one moment.
 
-    ``frames`` is keyed by ``(address, channel)`` and ``values`` by block path;
+    ``frames`` is keyed by ``(terminal, row)`` as ``document.signal()`` gives it, and ``values`` by block path;
     ``mark`` identifies the moment, so an adapter can tell whether a snapshot
     it already made is still current, and ``made`` is when it was copied.
     ``attachment`` names the root it was copied from, as the document does;

@@ -79,6 +79,14 @@ else
   status=1
 fi
 
+echo "== one-axis vector slice"
+if serve --model spikes.inspection.fixtures:selections; then
+  node "$UI/vector.check.mjs" "http://127.0.0.1:$PORT/" || status=1
+  stop
+else
+  status=1
+fi
+
 # This check starts the server itself: one case restarts it under the open page.
 echo "== the BER sweep, host-driven and read-only"
 node "$UI/sweep.check.mjs" "$PORT" "$SHOTS" | grep -E "FAIL|passed" || status=1

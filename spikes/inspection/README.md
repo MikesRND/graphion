@@ -3,9 +3,10 @@
 A throwaway experiment, not part of Graphion. It tests a layer between a model
 and its user interfaces: one protocol, a session behind it, and one adapter per
 kind of target. The page in [`../maxgraph`](../maxgraph/README.md) is its only
-client so far. It was built without changing `src/graphion`; it now uses the
-core's `walk_blocks()` and `resolve_endpoint()` (commit `6067e52`) instead of
-its own walk and connection-following.
+client so far. It was built without changing `src/graphion`; it uses the
+core's `walk_blocks()` and `resolve_sources()` instead of its own walk and
+connection-following, so a port wired to a channel range, or assembled from
+several producers, shows the samples the model reads there.
 
 ## Run it
 
@@ -18,6 +19,23 @@ uv run --locked python -m spikes.inspection.server --model ddc
 Open <http://127.0.0.1:8765/>. `--model ber` serves the BER testbench,
 `--model unbound` a model that cannot run, `--trace` starts with call tracing
 on, and `--port` changes the port.
+
+Any set-up model can be served by reference, as `module:attribute` or
+`path/to/file.py:attribute`. The attribute is the block, or a function that
+takes no arguments and returns it:
+
+```bash
+uv run --locked python -m spikes.inspection.server --model my_package.my_module:build
+```
+
+The layer never chooses a context: the model arrives set up, as its own host
+script would run it. A script that already holds one can serve it directly:
+
+```python
+from spikes.inspection.server import serve
+
+serve(testbench)  # blocks; the page then runs the model with Run and Step
+```
 
 To replay a recording with no model loaded:
 
@@ -45,16 +63,16 @@ and keeps serving the final snapshot.
 
 | File | Role |
 | --- | --- |
-| `document.py` | Composes the model document: `describe()` plus facts from named providers, with each kind of fact's origin stated, and the endpoint map: every port address to the terminal `resolve_endpoint()` reported at attachment. The session, recorder and replay read signals through that map, so a forwarded port and its producer select one signal with or without a model. |
+| `document.py` | Composes the model document: `describe()` plus facts from named providers, with each kind of fact's origin stated, and the sources map: every port address to the terminals `resolve_sources()` reported at attachment, with the channel ranges each supplies. The session, recorder and replay read signals through that map, so every alias of a signal selects the same samples with or without a model. |
 | `snapshots.py` | A snapshot: one moment of a target, copied once, immutable, shared by every client. |
-| `adapter.py` | The live adapter for the Python/NumPy frame profile. The only code that touches block objects. Runs the model on its own thread, publishes snapshots, and decides which ports may be shown. |
+| `adapter.py` | The live adapter for the Python/NumPy frame profile. The only code that touches block objects. Runs the model on its own thread, publishes snapshots, and decides which ports may be shown. Also loads a model by name or reference. |
 | `observer.py` | Observes run entry points with `sys.monitoring` and keeps each producer's production evidence: whether it has produced since reset, and the tick of its last observed production. |
 | `recording.py` | Writes the session's stream to disk, and a replay adapter that serves it back through the same snapshot contract. |
 | `host.py` | A read-only adapter for a model whose host owns setup, execution and timing, fed only from the host's progress callback. `ber_progress()` adapts the BER sweep's callback to it. |
 | `session.py` | One protocol over any adapter, for any number of clients. Never touches a block. |
 | `wire.py` | The binary form of an observation: a JSON header, then every frame's raw bytes. |
 | `views.py` | Summaries of live values, and NumPy reference reductions the page's own are checked against. |
-| `server.py` | HTTP transport: URLs mapped to session calls, connections kept alive. Also starts the BER sweep in `--sweep` mode. |
+| `server.py` | HTTP transport: URLs mapped to session calls, connections kept alive. `serve(root)` for a script's own model. Also starts the BER sweep in `--sweep` mode. |
 | `check.py`, `fixtures.py`, `bench.py`, `bench_client.py`, `dsp_fixture.py`, `verify.sh` | Checks and the small models they use, speed measurements, and the full run of both. |
 
 The adapter contract is small: `capabilities`, `document()`, `position()`,
@@ -73,6 +91,14 @@ nothing per client. Execution
 state belongs to the adapter and is shared, so a step taken in one window is
 seen by every other.
 
+- **A probe names a port and a channel; the document says which signal that
+  is.** The session resolves it to a terminal (a producer's output or an
+  external input) and a row of it. A forwarded port is the whole of its
+  producer. An input wired to channels 2 to 3 of an output reads those rows.
+  An assembled output reads each range from the branch that produces it:
+  channel 3 of the DDC's six-channel `bands` is channel 1 of `ddc1/fir.y`.
+  Presence and stamps are the producer's. A channel the port does not have is
+  refused with the reason, and the adapter is not asked.
 - **Publishing is armed by demand.** A request arms the next publish. The
   model thread copies at the next tick boundary only if armed and at most 30
   times a second. A running model nobody asks copies nothing; the cost to it is
@@ -107,7 +133,9 @@ seen by every other.
 - **Frames travel whole and binary.** One channel per probe, as raw
   little-endian bytes with dtype, full shape and stamp. A channel over 65,536
   samples is cut and marked `truncated`. Two probes on one signal share one
-  copy in the snapshot and on the wire.
+  copy in the snapshot and on the wire, whichever alias each named. A port
+  with two axes or more has channels on its leading axis, and what follows is
+  sent flat. A port with one axis or none is sent whole.
 - **The page reduces.** Decimation, the windowed FFT and statistics run in the
   browser. `views.reference` keeps the NumPy version for the checks.
 
@@ -135,9 +163,15 @@ The page derives freshness from the stamp and the tick being shown: **fresh**
 when equal, **stale** when earlier, **unknown** without a stamp. A position's
 `tick` counts completed ticks; its `attempt` names the tick being shown when
 that differs: the one in progress at a call-step pause, or the one that
-faulted. Recordings store the same
+faulted. Its `time` says when `tick` was true, on the server's monotonic
+clock. The server reports no tick rate: each client measures one from the
+positions it accepted, so a late answer, or one about another attachment,
+cannot disturb what a page shows. Recordings store the same
 decision per frame (format `graphion.inspection.recording/1`; older ones are
-refused), so replay and seek show what the live view showed.
+refused), so replay and seek show what the live view showed. A recording
+holds each terminal once, whole, with the document that maps ports to them
+(`graphion.inspection.document/2`; a recording with an older document is
+refused).
 
 `since` is a snapshot serial, not a tick: at a call-step pause the data changes
 while the tick does not.
@@ -223,21 +257,25 @@ position, or a snapshot and its frames, always come from one root.
 bash spikes/inspection/verify.sh
 ```
 
-runs everything. All passed on the last run.
+runs the Python layer checks, client and scope checks, NumPy comparisons,
+and browser checks against live models, replay, and a host-driven sweep.
+The browser exercises recovery from a missing bookmarked channel and compares
+the plotted samples of a vector slice and its full source.
 
-| Check | Result |
-| --- | --- |
-| Layer checks in Python: two example models, the unbound and bound models, presence and freshness fixtures, observer ownership, a host profiler, endpoint resolution and aliases, the BER sweep host adapter and its lifecycle, stale changes, start-up without a root, awkward values | 156 of 156 |
-| Freshness, probe rebinding and in-block plots as the diagram and pop-out derive them, in Node | 11 of 11 |
-| The client's attachment cursor, refused changes, tagged values, plot errors and waiting to start, against scripted replies, in Node | 22 of 22 |
-| The page's transforms against NumPy, in Node | 56 of 56 |
-| The scope component alone, in headless Chrome | 29 of 29 |
-| The page against live BER | 29 of 29 |
-| The page against live DDC | 32 of 32 |
-| The page against a DDC recording, no model | 12 of 12 |
-| The page against a model with an unbound input | 5 of 5 |
-| The page and pop-outs against the BER sweep: waiting to start, a server restart, a late pop-out, configuration plots, a failed start | 26 of 26 |
-
+- **Every alias of a signal shows the same samples.** On the DDC testbench a
+  forwarded output, a forwarded input, a channel of the assembled `bands` and
+  a channel of an input wired to a range of `bands` each match their producer
+  byte for byte, with the same stamp, live and in replay with no model, and
+  match what the model itself reads at that port. Each of the six channels of
+  `bands` resolves to the branch and row that the core's `resolve_sources()`
+  names; channel 6 is refused.
+- **A row range without a channel axis.** A one-axis input wired to elements
+  2 to 3 of a four-element output shows those two values, and a scalar input
+  shows its one value. Replay shows the same.
+- **Any set-up model can be served.** A model is loaded from
+  `module:function`, `file.py:function` or `file.py:instance` and stepped. An
+  unknown name, a model that is not set up, a missing attribute and an object
+  that is not a block are each refused with what is wrong.
 - **Call tracing is switchable.** Off removes the instrumentation after the
   first tick; on gives call spans and a stamp for every production.
 - **Call-level pause and step.** The model thread blocks inside the tracing
@@ -331,6 +369,26 @@ Untraced cost is unchanged. Traced DDC is about two points slower than the
 reconciles calls that raised. Recording DDC is lower too; part of that is the
 faster bare model, and this run does not separate the two.
 
+**The DDC columns above are of the DDC with one ADC channel.** The example
+now runs two, with its three bands assembled into one output, and the spike
+serves it that way. Its speed under inspection was measured again after the
+sources map went in, and the result is not usable: two runs of the same
+harness on one afternoon put "attached, nobody watching" at 96.1% (87–100)
+and at 109.6% (109–122) of bare, with bare itself at 1106 and 881 ticks/s.
+An attached model cannot be faster than the same model alone, so the bare
+loop on the main thread and the adapter's loop on its own thread are no
+longer comparable for this model; other work was running on the machine
+too. Why was not found. What was measured cleanly:
+
+- BER, same harness, five rounds: 100.1% (99–102) attached and unwatched,
+  98.4% (98–99) with four probes and one client, 95.6% (94–99) with three
+  clients, 95.2% (92–97) traced and unwatched. All within the spread of the
+  table above.
+- Call tracing on the DDC, measured in one thread's terms (the adapter's own
+  loop with tracing off, then on, five alternating one-second rounds): 89.0%
+  (87–90) with one ADC channel and 92.5% (91–94) with two, which is 69 and
+  83 µs a tick. The observer's cost per call did not change.
+
 Each client received 29.2 updates a second in every polled row, before and
 after. An update is 549 kB for BER and 45 kB for DDC now; it was 19 kB and
 14 kB of reduced JSON before.
@@ -416,9 +474,10 @@ to work around something the core does not offer.
   own summary, including NaN, complex and enum.
 - **Rate for every port.** It comes from the DSP `stream_ports` convention, so
   a port outside it has none and its spectrum is drawn in cycles per sample.
-- **Which axis is the channel.** The layer assumes axis 0 of a 2-D port. The
-  declared shape names its axes (`C`, `N`), so this could be read instead of
-  assumed.
+- **Which axis is the channel.** The core now answers this: connections
+  select ranges of a port's leading axis, so the layer treats that axis as
+  the channels of any port with a second axis. For a port with one axis the
+  leading axis is the only one, and the layer shows it whole.
 - **A place to stand at a tick boundary.** The live adapter owns its loop.
   The BER sweep happens to offer a progress callback, which was enough for a
   read-only view; a host script without one has no hook to publish from, and
@@ -444,9 +503,19 @@ includes it.
   observing; closing it leaves its successor untouched. Graphion reserves a
   free tool id (3 or 4 first), never one a profiler or debugger already holds,
   and fails to attach if none is free. The last observer to close releases it.
-- **One model per process**, built by name, or one host-driven sweep. A host
-  is supported only through a progress callback it calls between iterations,
-  and only read-only.
+- **Sessions and observation.** Each HTTP listener has its own document,
+  cursor sequence and execution state. A live or host-driven attachment can
+  take call observation from an earlier one. The diagram and standalone scope
+  report the takeover even between ticks. Existing stamps survive until
+  execution resumes. Closing the successor leaves the predecessor superseded.
+  Replay uses recorded evidence and can coexist with a live observer.
+- **Facts beyond the description cover only what the examples use.** Rates
+  come from the DSP `stream_ports` convention, and the default plot inside a
+  block from a registry that knows two definitions. A model of other blocks
+  shows "rate unknown" and no default plots; every port can still be probed.
+- **A one-axis port assembled from several producers** is not shown as one
+  signal; the probe says so and names nothing. Its contributions can be
+  probed one at a time.
 - **Freshness with tracing off is unknown** after the first tick, and says so.
 - **A recording started or stopped in one window** shows in another only at
   its next change of state.

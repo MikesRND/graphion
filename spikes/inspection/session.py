@@ -16,7 +16,6 @@ a step, a write or a recording meant for one model never reaches another.
 The client fetches the current document and leaves the action to its user.
 """
 
-import time
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -64,8 +63,6 @@ class Session:
         self.adapter = adapter
         self.record_root = Path(record_root) if record_root else None
         self.recorder = None
-        self._rate_mark = (time.perf_counter(), 0)
-        self._rate = None
         # One bounded record of why clients refreshed: shared with an adapter that keeps its own
         # lifecycle events, so the two read in order.
         history = getattr(adapter, "history", None)
@@ -77,25 +74,17 @@ class Session:
         return {**doc, "position": self._position(position)}
 
     def _position(self, position):
+        # No tick rate here: requests for different attachments, or late ones, would share one
+        # measurement. Each client measures it from the positions it accepted, using their ``time``.
         position = dict(position)
-        now = time.perf_counter()
-        then, ticks = self._rate_mark
-        if position["tick"] < ticks:
-            # A reset or a new root started counting again.
-            self._rate_mark = (now, position["tick"])
-        # A rate over at least a quarter second, so a single poll does not make it jump.
-        elif now - then >= 0.25:
-            self._rate = (position["tick"] - ticks) / (now - then)
-            self._rate_mark = (now, position["tick"])
-        position["ticks_per_s"] = self._rate
         recorder = self.recorder
         position["recording"] = {"path": str(recorder.directory), "ticks": recorder.ticks} if recorder else None
         return position
 
     def _key(self, probe, doc=None):
-        """Resolve a probe to the signal it shows: its terminal's address, from the document, and a channel."""
+        """Resolve a probe to the signal it shows, from the document: ``(key, None)`` or ``(None, reason)``."""
         address = document.address(probe["path"], probe["port"])
-        return (document.terminal(doc or self.adapter.document(), address), int(probe.get("channel", 0)))
+        return document.signal(doc or self.adapter.document(), address, int(probe.get("channel", 0)))
 
     def observe(self, request):
         """Answer from the current snapshot; None when the client's cursor already names it.
@@ -110,7 +99,11 @@ class Session:
             doc = self.adapter.document()
             attachment = doc["attachment"]
             since = request.get("since") if request.get("attachment") == attachment else None
-            probes = {probe["id"]: self._key(probe, doc) for probe in request.get("probes", [])}
+            probes, refused = {}, {}
+            for probe in request.get("probes", []):
+                key, reason = self._key(probe, doc)
+                # A channel the port does not have is answered here; the adapter is never asked for it.
+                (probes if reason is None else refused)[probe["id"]] = key if reason is None else reason
             snapshot = self.adapter.snapshot(probes.values(), [inspected] if inspected else [], since, attachment)
             if snapshot is None:
                 return None
@@ -118,7 +111,7 @@ class Session:
                 break
         else:
             raise RuntimeError("the root kept changing while a request was being answered")
-        frames, arrays = {}, {}
+        frames, arrays = {probe: {"missing": reason} for probe, reason in refused.items()}, {}
         for probe, key in probes.items():
             frame = snapshot.frames.get(key)
             # A port asked for after this snapshot was made is in the next one; say nothing about it yet.

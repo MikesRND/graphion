@@ -1,10 +1,12 @@
 """HTTP transport for the inspection session, and the spike's command line.
 
     python -m spikes.inspection.server --model ddc
+    python -m spikes.inspection.server --model my_package.my_module:build
     python -m spikes.inspection.server --replay spikes/inspection/recordings/<name>
     python -m spikes.inspection.server --sweep --stop 4 --bit-cap 200000
 
 The transport only maps URLs to session calls. Standard library and NumPy only.
+A script that has built and set up its own model serves it with ``serve(root)``.
 
 Observations travel as one binary body (see wire.py); the document, values and
 errors are JSON. Connections are kept alive, because a client polls many times
@@ -16,6 +18,7 @@ import argparse
 import json
 import threading
 import time
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -29,10 +32,18 @@ STATIC = HERE.parent / "maxgraph"
 CONTENT_TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".map": "application/json"}
 
 
+class InspectionServer(ThreadingHTTPServer):
+    """Keep the session with the listening socket so embedded servers can coexist."""
+
+    def __init__(self, port, session):
+        self.session = session
+        super().__init__(("127.0.0.1", port), Handler)
+
+
 class Handler(BaseHTTPRequestHandler):
     """Static files for the page and a small API over the session."""
 
-    session: Session
+    server: InspectionServer
     # HTTP/1.1 keeps the connection open between polls; every response below states its length.
     protocol_version = "HTTP/1.1"
     # Headers and body leave as separate small writes; without this the second waits on the first's ACK.
@@ -86,14 +97,16 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         query = {key: values[0] for key, values in parse_qs(url.query).items()}
         if url.path == "/api/document":
-            return self._guarded(self.session.document)
+            return self._guarded(self.server.session.document)
         if url.path == "/api/history":
-            return self._guarded(self.session.events)
+            return self._guarded(self.server.session.events)
         if url.path == "/api/value":
-            return self._guarded(lambda: self.session.value(query["path"], query["name"], query.get("attachment")))
+            return self._guarded(
+                lambda: self.server.session.value(query["path"], query["name"], query.get("attachment"))
+            )
         if url.path == "/api/reference":
             probe = {"path": query["path"], "port": query["port"], "channel": int(query.get("channel", 0))}
-            return self._guarded(lambda: self.session.reference(probe, query.get("view", "time")))
+            return self._guarded(lambda: self.server.session.reference(probe, query.get("view", "time")))
         relative = "index.html" if url.path == "/" else url.path.lstrip("/")
         target = (STATIC / relative).resolve()
         if not target.is_relative_to(STATIC) or not target.is_file() or target.suffix not in CONTENT_TYPES:
@@ -111,7 +124,7 @@ class Handler(BaseHTTPRequestHandler):
         """Dispatch one session operation."""
         length = int(self.headers.get("Content-Length") or 0)
         request = json.loads(self.rfile.read(length) or b"{}")
-        session = self.session
+        session = self.server.session
         actions = {
             "/api/observe": session.observe,
             "/api/advance": session.advance,
@@ -178,11 +191,44 @@ def _seconds(text):
     return value
 
 
+def serve_adapter(adapter, label, port=8765, runner=None):
+    """Serve one adapter over HTTP until interrupted; ``runner`` is a host's thread, started once listening."""
+    with InspectionServer(port, Session(adapter, record_root=HERE / "recordings")) as server:
+        print(f"Graphion inspection spike · {label} · http://127.0.0.1:{server.server_port}/", flush=True)
+        if runner is not None:
+            runner.start()
+        with suppress(KeyboardInterrupt):
+            server.serve_forever()
+
+
+def serve(root, name=None, port=8765, trace=False):
+    """Serve a set-up model to the spike UI until interrupted; for a script that built its own model.
+
+    The model then runs only as the page asks: on its own thread, by Run and
+    Step. ``name`` is what the page calls it, by default its class.
+    """
+    from spikes.inspection.adapter import NumpyFrameAdapter
+
+    name = name or type(root).__qualname__
+    adapter = NumpyFrameAdapter(root, name)
+    try:
+        adapter.set_trace(trace)
+        serve_adapter(adapter, f"model {name}", port)
+    finally:
+        adapter.close()
+
+
 def main():
     """Parse arguments and serve until interrupted."""
     parser = argparse.ArgumentParser(description="Serve a Graphion model, or a recording of one, to the spike UI.")
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--model", choices=("ber", "ddc", "unbound"), default="ddc")
+    source.add_argument(
+        "--model",
+        default="ddc",
+        metavar="MODEL",
+        help="an example by name (ber, ddc, unbound), or any set-up model as module:attribute or "
+        "path/to/file.py:attribute, where the attribute is the block or a function returning it",
+    )
     source.add_argument("--replay", metavar="DIR", help="serve a recording; no model is built")
     source.add_argument(
         "--sweep", action="store_true", help="run the BER sweep and watch it read-only; the sweep owns its loop"
@@ -211,18 +257,15 @@ def main():
     else:
         from spikes.inspection.adapter import NumpyFrameAdapter, build_model
 
-        adapter = NumpyFrameAdapter(build_model(args.model), args.model)
+        try:
+            root = build_model(args.model)
+        except ValueError as error:
+            # A model that cannot be named or is not set up is the user's to fix, not a crash to read.
+            parser.error(str(error))
+        adapter = NumpyFrameAdapter(root, args.model)
         adapter.set_trace(args.trace)
         label = f"model {args.model}"
-    Handler.session = Session(adapter, record_root=HERE / "recordings")
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    print(f"Graphion inspection spike · {label} · http://127.0.0.1:{args.port}/", flush=True)
-    if runner is not None:
-        runner.start()
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        server.server_close()
+    serve_adapter(adapter, label, args.port, runner)
 
 
 if __name__ == "__main__":

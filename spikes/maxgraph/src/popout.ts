@@ -1,6 +1,6 @@
 // A scope in its own window or tab. The URL names what it shows:
 //
-//   scope.html?path=root/dut&port=y0&view=spectrum&channel=0
+//   scope.html?path=root/dut&port=bands&view=spectrum&channel=2
 //
 // It is a client like the diagram page: its own watch list and its own polls,
 // on the execution state every window shares. It never changes that state.
@@ -8,7 +8,7 @@
 // own, by the same rules as the diagram page.
 
 import { Client, type Watch } from './client';
-import { axesOf, type Definition, definitionOf, frameNote, frameText, isStale, probeProblem, signalFor } from './frames';
+import { axesOf, showChannelOptions, type Definition, definitionOf, frameNote, frameText, isStale, observationNotice, probeProblem, signalFor } from './frames';
 import { createScope } from './scope';
 import type { FrameMeta, ModelResponse, Position, Probe, View } from './types';
 
@@ -17,7 +17,8 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const params = new URLSearchParams(location.search);
-const probe: Probe = { id: 'scope', path: params.get('path') ?? '', port: params.get('port') ?? '', channel: Number(params.get('channel') ?? 0) };
+// Replaced, never changed in place, when the user picks another channel: a request already sent keeps what it asked for.
+let probe: Probe = { id: 'scope', path: params.get('path') ?? '', port: params.get('port') ?? '', channel: Number(params.get('channel') ?? 0) };
 let view = (VIEWS.includes(params.get('view') as View) ? params.get('view') : 'time') as View;
 const watch: Watch = { probes: [probe], inspect: null };
 
@@ -34,6 +35,7 @@ const handle = createScope($('host'), { view });
 
 function showStatus() {
   if (!position) return;
+  $('observation').textContent = observationNotice(position);
   const where = position.state === 'paused' && position.at ? `paused before ${position.at.path}` : position.state;
   $('status').textContent = [position.label, `tick ${position.tick.toLocaleString('en-US')}`, where].filter(Boolean).join(' · ');
 }
@@ -43,8 +45,15 @@ function bind(next: ModelResponse) {
   const previous = model;
   model = next;
   position = next.position;
-  meta = undefined;
   definition ??= definitionOf(next, probe.path);
+  bindProbe(next, previous);
+  const kind = next.capabilities.includes('host') ? 'host-driven' : next.capabilities.includes('execution.seek') ? 'recording of' : 'live';
+  $('model').textContent = `${kind} ${next.model}`;
+  showStatus();
+}
+
+function bindProbe(next: ModelResponse, previous?: ModelResponse) {
+  meta = undefined;
   unavailable = probeProblem(next, probe, definition);
   // An unavailable probe is not asked for, so it costs the new model nothing.
   watch.probes = unavailable ? [] : [probe];
@@ -53,12 +62,10 @@ function bind(next: ModelResponse) {
     handle.clearMarkers();
   }
   handle.update(null, unavailable ? `unavailable: ${unavailable}` : 'waiting for the first snapshot');
+  showChannels();
   $('stats').textContent = '';
   $('host').style.opacity = '1';
-  const kind = next.capabilities.includes('host') ? 'host-driven' : next.capabilities.includes('execution.seek') ? 'recording of' : 'live';
-  $('model').textContent = `${kind} ${next.model}`;
   $('error').textContent = unavailable ? `unavailable: ${unavailable}` : '';
-  showStatus();
 }
 
 async function poll() {
@@ -85,6 +92,12 @@ async function poll() {
   }
 }
 
+// Offer the port's channels in the model now bound; a port with one channel shows no selector.
+function showChannels() {
+  const decl = model?.description.blocks.find((b) => b.path === probe.path)?.declarations.find((d) => d.name === probe.port);
+  showChannelOptions($<HTMLSelectElement>('channel'), decl, probe.channel);
+}
+
 function showView() {
   for (const button of document.querySelectorAll<HTMLElement>('[data-view]')) button.classList.toggle('on', button.dataset.view === view);
   document.title = `${probe.port} · ${view}`;
@@ -99,6 +112,18 @@ $('views').addEventListener('click', (event) => {
   params.set('view', view);
   history.replaceState(null, '', `?${params}`);
   showView();
+});
+
+$('channel').addEventListener('change', (event) => {
+  if (!model) return;
+  // A new id, so an answer already on its way for the old channel is not drawn as the new one.
+  const channel = Number((event.target as HTMLSelectElement).value);
+  probe = { ...probe, id: `scope.${channel}`, channel };
+  bindProbe(model);
+  // The address bar stays a link to exactly what is shown.
+  params.set('channel', String(probe.channel));
+  history.replaceState(null, '', `?${params}`);
+  void poll();
 });
 
 async function start() {

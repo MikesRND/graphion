@@ -81,6 +81,32 @@ try {
   );
   report('the position names the sweep point', /^BPSK 0 dB · tick/.test(await text('#ticks')), await text('#ticks'));
 
+  // With no scope open, the plot inside a block is the whole display, and it should follow the host's
+  // publications (about ten a second) rather than the 5 Hz preview pace. Draws are counted on one
+  // canvas; a point replaced mid-measurement only shortens the run, so the rate is over the drawn span.
+  const mapperPlotted = () => page.evaluate(() => !!window.spike.labels.get('root/mapper')?.canvas);
+  await page.evaluate(() => window.spike.select({ kind: 'block', path: 'root/mapper' }));
+  await page.click('[data-act=inblock][data-port="y"]');
+  await until(mapperPlotted);
+  const cadence = await page.$eval('.blk-plot', async (canvas) => {
+    const times = [];
+    const observer = new MutationObserver(() => times.push(performance.now()));
+    observer.observe(canvas, { attributes: true, attributeFilter: ['title'] });
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    observer.disconnect();
+    const gaps = times.slice(1).map((at, i) => at - times[i]).sort((a, b) => a - b);
+    const span = times.length > 1 ? (times.at(-1) - times[0]) / 1000 : 0;
+    return { draws: times.length, perSecond: span ? (times.length - 1) / span : 0, p95: gaps[Math.ceil(0.95 * gaps.length) - 1] ?? Infinity };
+  });
+  report(
+    "a lone plot inside a block follows the host's publications",
+    cadence.draws >= 6 && cadence.perSecond >= 8 && cadence.p95 < 160,
+    `${cadence.draws} draws, ${cadence.perSecond.toFixed(1)}/s, 95th percentile gap ${Math.round(cadence.p95)} ms`,
+  );
+  // Take it away again; the user chooses it afresh later, to check that a choice survives a new point.
+  await page.click('[data-act=inblock][data-port="y"]');
+  await until(async () => !(await mapperPlotted()));
+
   // ---------------------------------------------------- scopes and pop-out
   const probe = async (path, port, view) => {
     await page.evaluate((path) => window.spike.select({ kind: 'block', path }), path);

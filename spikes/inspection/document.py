@@ -8,16 +8,22 @@ came from so a reader can tell declared structure from tooling and convention.
 snapshot carries the same id, so a client can tell an answer about a replaced
 root from one about the root it is showing, whatever the serials say.
 
-``endpoints`` maps every port address to the address of its terminal, as
-graphion.resolve_endpoint() reported it when the adapter attached. The
-session, the recorder and replay all read signals through it, so a forwarded
-port and its producer select the same signal with or without a live model.
+``sources`` maps every port address to the signals it shows, as
+graphion.resolve_sources() reported them when the adapter attached: how many
+axes the port has and, in row order, each terminal its rows come from. A
+terminal is a direct producer's output or an external input. A forwarded
+port has one source, the whole of its producer; an input wired to a channel
+range has one source and names the producer's rows; an assembled output has
+one source per contribution. The session, the recorder and replay all read
+signals through it, so every alias of a signal selects the same samples with
+or without a live model.
 """
 
 import secrets
 
-# Version 1 added ``endpoints``, resolved by the core, in place of following connection records here.
-SCHEMA = "graphion.inspection.document/1"
+# Version 1 added ``endpoints``, one terminal per port, resolved by the core. Version 2 replaced it with
+# ``sources``: a port may show a range of its producer's rows, or rows of several producers.
+SCHEMA = "graphion.inspection.document/2"
 
 ORIGINS = {
     "source": "tooling: Python source lookup on the definition",
@@ -25,7 +31,7 @@ ORIGINS = {
     "nbytes": "derived: resolved shape and dtype in the description",
     "rate": "library: graphion.dsp stream_ports convention",
     "display": "tooling: hint registry keyed by definition",
-    "producer": "core: graphion.resolve_endpoint() within the attached root",
+    "sources": "core: graphion.resolve_sources() within the attached root",
 }
 
 # Which port a display block shows by default, keyed by definition identity.
@@ -47,9 +53,44 @@ def split_address(text):
     return path, name
 
 
-def terminal(doc, text):
-    """Return the address of the signal a port address shows; an unknown address stands for itself."""
-    return doc["endpoints"].get(text, text)
+def signal(doc, text, channel=0):
+    """Resolve one channel of a port address to the signal it shows: ``(key, None)`` or ``(None, reason)``.
+
+    A key is ``(terminal address, row)``. For a port with a channel axis
+    (two axes or more) the row is an index on the terminal's leading axis.
+    A port without one is shown whole, so its row is ``None``, or the
+    ``(start, stop)`` range of the terminal's elements it was wired to.
+    An address the document does not know stands for itself.
+    """
+    entry = doc["sources"].get(text)
+    if entry is None:
+        return (text, channel), None
+    if channel < 0:
+        return None, f"no channel {channel}"
+    records = entry["from"]
+    if entry["axes"] < 2:
+        if channel != 0:
+            return None, f"no channel {channel}; the port has no channel axis"
+        if len(records) != 1 or records[0]["channels"] is not None:
+            return None, "assembled from several sources; probe one of them"
+        rows = records[0]["source_channels"]
+        return (records[0]["terminal"], None if rows is None else tuple(rows)), None
+    extent = 0
+    for record in records:
+        start, stop = record["channels"] or (0, None)
+        rows = record["source_channels"]
+        if stop is None and rows is not None:
+            stop = start + rows[1] - rows[0]
+        # A whole port fed by a whole terminal states no extent; the terminal's own shape decides.
+        if start <= channel and (stop is None or channel < stop):
+            return (record["terminal"], (rows[0] if rows else 0) + channel - start), None
+        extent = max(extent, stop or 0)
+    return None, f"no channel {channel}; the port has {extent}"
+
+
+def terminals(doc):
+    """Return the address of every signal the document's ports show, each once, sorted."""
+    return sorted({record["terminal"] for entry in doc["sources"].values() for record in entry["from"]})
 
 
 def mint():
@@ -57,17 +98,14 @@ def mint():
     return secrets.token_hex(8)
 
 
-def compose(description, endpoints, facts, capabilities, name, attachment):
+def compose(description, sources, facts, capabilities, name, attachment):
     """Assemble the document served to clients."""
-    for path, entry in facts.items():
-        for port, port_facts in entry["ports"].items():
-            port_facts["producer"] = endpoints.get(address(path, port))
     return {
         "schema": SCHEMA,
         "attachment": attachment,
         "model": name,
         "description": description,
-        "endpoints": endpoints,
+        "sources": sources,
         "facts": facts,
         "origins": ORIGINS,
         "capabilities": sorted(capabilities),

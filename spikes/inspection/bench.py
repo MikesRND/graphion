@@ -22,10 +22,10 @@ import sys
 import tempfile
 import threading
 import time
-from http.server import ThreadingHTTPServer
 
+from spikes.inspection import document
 from spikes.inspection.adapter import NumpyFrameAdapter, build_model
-from spikes.inspection.server import Handler
+from spikes.inspection.server import InspectionServer
 from spikes.inspection.session import Session
 
 WARM_SECONDS = 0.2
@@ -37,7 +37,8 @@ def stream_probes(session, count=4):
     out, seen = [], set()
     for path, facts in doc["facts"].items():
         for port, port_facts in facts["ports"].items():
-            producer = port_facts.get("producer")
+            # The signal a probe on this port's first row would read.
+            producer, _ = document.signal(doc, document.address(path, port))
             if not port_facts.get("rate") or producer in seen:
                 continue
             seen.add(producer)
@@ -133,8 +134,7 @@ def stepped(session, seconds, clients):
 def measure(name, seconds, rounds):
     """Return the labelled ratios for one model: {label: [(ratio, client totals), ...]}."""
     session = Session(NumpyFrameAdapter(build_model(name), name))
-    Handler.session = session
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = InspectionServer(0, session)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     address = server.server_address
     probes = stream_probes(session)

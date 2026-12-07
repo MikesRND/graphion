@@ -19,7 +19,24 @@ import {
   TooltipHandler,
 } from '@maxgraph/core';
 import { Client, type Watch } from './client';
-import { axesOf, type Definition, definitionOf, dtypeName, frameNote, frameText, inBlockFor, isStale, probeProblem, signalFor } from './frames';
+import {
+  axesOf,
+  boundsCount,
+  boundsText,
+  showChannelOptions,
+  type Definition,
+  definitionOf,
+  dimText,
+  dtypeName,
+  frameNote,
+  frameText,
+  inBlockFor,
+  isStale,
+  observationNotice,
+  probeProblem,
+  rangeText,
+  signalFor,
+} from './frames';
 import { type LaidNode, layoutModel, PORT, PORT_PITCH, PORT_TOP, portsOf } from './layout';
 import { drawLines, drawThumb } from './plots';
 import { createScope, type ScopeHandle } from './scope';
@@ -28,6 +45,7 @@ import type {
   Connection,
   Declaration,
   DimRecord,
+  Endpoint,
   FrameMeta,
   LiveBlock,
   LiveValue,
@@ -87,7 +105,7 @@ let currentRoot = 'root';
 let selection: CellInfo | null = null;
 let lastTrace: TraceRecord[] = [];
 let lastLive: LiveBlock | null = null;
-let position: Position = { tick: 0, state: 'idle', at: null, error: null, trace: false, total: null, ticks_per_s: null, recording: null };
+let position: Position = { tick: 0, state: 'idle', at: null, error: null, trace: false, total: null, recording: null };
 let capabilities = new Set<string>();
 // The adapter says what it can do; the page offers nothing it did not advertise.
 const can = (name: string) => capabilities.has(name);
@@ -98,9 +116,8 @@ let showSignalLabels = true;
 let scopeCounter = 0;
 let thumbDraws = 0;
 
-// A scope is watched at the display rate. A picture inside a block is a preview a
-// hundred pixels high, and five a second is plenty for one.
-const SCOPE_MS = 33;
+// Live plots follow the snapshot rate. Thumbnails accompanying a scope are previews.
+const DISPLAY_MS = 1000 / 30;
 const THUMB_MS = 200;
 const IDLE_MS = 150;
 
@@ -119,19 +136,6 @@ function valueText(record: ValueRecord | null): string {
       return 'required';
     default:
       return `opaque ${record.type}`;
-  }
-}
-
-function dimText(dim: DimRecord): string {
-  switch (dim.kind) {
-    case 'resolved':
-      return String(dim.value);
-    case 'fraction':
-      return dim.denominator === 1 ? String(dim.numerator) : `${dim.numerator}/${dim.denominator}`;
-    case 'expression':
-      return `${dimText(dim.left)}${dim.operator === 'multiply' ? '·' : '/'}${dimText(dim.right)}`;
-    default:
-      return dim.name;
   }
 }
 
@@ -156,21 +160,57 @@ function declaration(path: string, name: string): Declaration | undefined {
   return blocks.get(path)?.declarations.find((d) => d.name === name);
 }
 
-function signalText(path: string, port: string): string {
+function signalDims(decl: Declaration, channels: Endpoint['channels']) {
+  const dims = (decl.shape ?? decl.declared_shape ?? []).map(dimText);
+  const selected = boundsCount(channels);
+  if (selected != null && dims.length) dims[0] = String(selected);
+  return dims;
+}
+
+function signalText(path: string, port: string, channels: Endpoint['channels'] = null): string {
   const decl = declaration(path, port);
   if (!decl) return '';
   const rate = model.facts[path]?.ports[port]?.rate;
-  return `${dtypeText(decl)} ${shapeText(decl.shape ?? decl.declared_shape)}${rate ? ` @ ${hz(rate.hz)}` : ''}`;
+  return `${dtypeText(decl)} [${signalDims(decl, channels).join(' × ')}]${rate ? ` @ ${hz(rate.hz)}` : ''}`;
+}
+
+// A connection's ends as text. A selected range of the source, or the range of the destination it fills, is named.
+function endText(end: Endpoint): string {
+  return `${end.path}.${end.port}${end.channels ? ` ${boundsText(end.channels)}` : ''}`;
 }
 
 // Compact two-line form for the diagram: a long label on every wire makes the whole layout wide.
-function signalLabel(path: string, port: string): string {
-  const decl = declaration(path, port);
+// The shape is what this wire carries: a connection that selects channels carries only those.
+function signalLabel(connection: Connection): string {
+  const { source, destination } = connection;
+  const decl = declaration(source.path, source.port);
   if (!decl) return '';
   const short = dtypeText(decl).replace('complex', 'c').replace('float', 'f').replace('uint', 'u').replace('int', 'i');
-  const dims = (decl.shape ?? decl.declared_shape ?? []).map(dimText).join('×');
-  const rate = model.facts[path]?.ports[port]?.rate;
-  return `${short} [${dims}]${rate ? `\n${hz(rate.hz)}` : ''}`;
+  const dims = signalDims(decl, source.channels);
+  const rate = model.facts[source.path]?.ports[source.port]?.rate;
+  const second = [
+    rate ? hz(rate.hz) : '',
+    source.channels ? boundsText(source.channels, 'ch', 'ch') : '',
+    destination.channels ? `→ ${boundsText(destination.channels, 'ch', 'ch')}` : '',
+  ].filter(Boolean);
+  return `${short} [${dims.join('×')}]${second.length ? `\n${second.join(' · ')}` : ''}`;
+}
+
+// Where a port's samples come from, when that is not the port itself: its producer, or one line
+// per contribution of an assembled output. Each names a block the user can go to.
+function sourcesText(path: string, port: string): string {
+  const own = `${path}::${port}`;
+  const entry = model.sources[own];
+  if (!entry || (entry.from.length === 1 && entry.from[0].terminal === own)) return '';
+  return entry.from
+    .map((record) => {
+      const split = record.terminal.lastIndexOf('::');
+      const [from, name] = [record.terminal.slice(0, split), record.terminal.slice(split + 2)];
+      const mine = record.channels ? `${rangeText(...record.channels)} ` : '';
+      const theirs = record.source_channels ? ` ${rangeText(...record.source_channels)}` : '';
+      return `<span class="muted">${mine}from</span> <button class="link" data-act="reveal" data-path="${esc(from)}" title="Show this block">${esc(from)}.${esc(name)}</button><span class="muted">${theirs}</span>`;
+    })
+    .join('<br>');
 }
 
 function signalColor(path: string, port: string): string {
@@ -240,7 +280,7 @@ const tooltipFor = (cell: Cell) => {
   if (!value) return '';
   if (value.kind === 'edge') {
     const c = model.description.connections[value.index];
-    return `${c.source.path}.${c.source.port} → ${c.destination.path}.${c.destination.port}<br>${esc(signalText(c.source.path, c.source.port))}`;
+    return `${esc(endText(c.source))} → ${esc(endText(c.destination))}<br>${esc(signalText(c.source.path, c.source.port, c.source.channels))}`;
   }
   if (value.kind === 'port') return `${value.path}.${value.port}<br>${esc(signalText(value.path, value.port))}`;
   const block = blocks.get(value.path)!;
@@ -420,10 +460,9 @@ function addBlock(node: LaidNode, parent: Cell) {
 }
 
 async function rebuild(fit = false, redraw = true) {
-  const laid = await layoutModel(model.description, collapsed, blockSize, (index) => {
-    const source = model.description.connections[index].source;
-    return showSignalLabels ? signalLabel(source.path, source.port) : '';
-  });
+  const laid = await layoutModel(model.description, collapsed, blockSize, (index) =>
+    showSignalLabels ? signalLabel(model.description.connections[index]) : '',
+  );
   const previous = selection;
   graph.home();
   graph.getDataModel().clear();
@@ -582,9 +621,10 @@ function renderTrace(total: number) {
 const pausedMark = new CellHighlight(graph, '#e8590c', 3);
 
 function renderPosition() {
+  $('observation').textContent = observationNotice(position);
   const total = position.total != null ? ` · ${position.index} of ${position.total}` : '';
   $('ticks').textContent = `${position.label ? `${position.label} · ` : ''}tick ${position.tick.toLocaleString('en-US')}${total}`;
-  const rate = position.ticks_per_s != null && position.state === 'running' ? `${Math.round(position.ticks_per_s).toLocaleString('en-US')} ticks/s` : '';
+  const rate = client.rate != null && position.state === 'running' ? `${Math.round(client.rate).toLocaleString('en-US')} ticks/s` : '';
   const where = position.state === 'paused' && position.at ? `paused before ${position.at.path} · ${position.at.entry}` : position.state;
   $('status').textContent = [where, rate].filter(Boolean).join(' · ');
   if (position.state === 'faulted') $('error').textContent = `Model failed: ${position.error}. Reset to continue.`;
@@ -610,6 +650,14 @@ function renderPosition() {
   else pausedMark.hide();
 }
 
+// Plots inside blocks are the whole live display when nothing else is shown. That holds for a
+// host-driven model too: its host publishes on its own schedule, and the server holds each poll until
+// the next publication, so asking at the display rate redraws once per publication and no more.
+function blockPlotsArePrimary() {
+  return (can('execution.free_run') || can('host')) && !scopes.some((s) => !s.unavailable) &&
+    [...inBlock.keys()].some((path) => labels.get(path)?.canvas);
+}
+
 function applyObservation(result: Observation) {
   position = result.position;
   if (can('execution.free_run')) showRunning(position.state === 'running');
@@ -628,6 +676,7 @@ function applyObservation(result: Observation) {
     scope.host.style.opacity = isStale(meta, position) ? '0.45' : '1';
   }
   const now = performance.now();
+  const preview = position.state === 'running' && !blockPlotsArePrimary();
   for (const [path, hint] of inBlock) {
     const id = `blk:${path}`;
     const meta = result.frames[id];
@@ -637,7 +686,7 @@ function applyObservation(result: Observation) {
     // Thumbnails keep their own slower pace when frames arrive at a scope's rate.
     // A model that is not running is always drawn: that frame is the one that stays on screen.
     // The margin lets a frame that arrives a little early for its slot be drawn, not skipped.
-    if (position.state === 'running' && now - label.drawn < THUMB_MS - SCOPE_MS / 2) continue;
+    if (preview && now - label.drawn < THUMB_MS - DISPLAY_MS / 2) continue;
     label.drawn = now;
     thumbDraws++;
     const signal = signalFor(result, { id, path, port: hint.port, channel: 0 }, model);
@@ -704,11 +753,14 @@ function showRunning(value: boolean) {
 // slowly otherwise, which is how it learns of a step taken in another window.
 async function watch() {
   for (;;) {
+    const started = performance.now();
     for (const scope of scopes) if (scope.away?.closed) bringBack(scope);
     // A hidden tab stops asking, so its probes lapse and cost the model nothing.
     if (!document.hidden) await poll();
-    const showing = scopes.some((s) => !s.away);
-    await pause(position.state !== 'running' ? IDLE_MS : showing ? SCOPE_MS : THUMB_MS);
+    const showing = scopes.some((s) => !s.away && !s.unavailable) || blockPlotsArePrimary();
+    const period = position.state !== 'running' ? IDLE_MS : showing ? DISPLAY_MS : THUMB_MS;
+    // Fetching and drawing consume part of this interval. A slow frame starts one new poll, never a backlog.
+    await pause(Math.max(0, period - (performance.now() - started)));
   }
 }
 
@@ -760,11 +812,15 @@ function rows(pairs: [string, string][]) {
   return `<table>${pairs.map(([k, v]) => `<tr><td class="k">${esc(k)}</td><td>${v}</td></tr>`).join('')}</table>`;
 }
 
-function probeButtons(path: string, port: string) {
-  const views: View[] = ['time', 'spectrum', 'constellation'];
-  const buttons = views.map((v) => `<button data-act="probe" data-path="${esc(path)}" data-port="${esc(port)}" data-view="${v}">${v}</button>`);
+function probeButtons(path: string, port: string, channels: Endpoint['channels'] = null) {
+  // A constellation needs both parts; a port known to be real is not offered one.
+  const dtype = declaration(path, port)?.dtype;
+  const real = dtype?.kind === 'resolved' && !dtype.value.includes('c');
+  const views: View[] = real ? ['time', 'spectrum'] : ['time', 'spectrum', 'constellation'];
+  const channel = channels?.start.kind === 'resolved' ? channels.start.value : 0;
+  const buttons = views.map((v) => `<button data-act="probe" data-channel="${channel}" data-path="${esc(path)}" data-port="${esc(port)}" data-view="${v}">${v}</button>`);
   const shown = inBlock.get(path)?.port === port;
-  buttons.push(`<button data-act="inblock" data-path="${esc(path)}" data-port="${esc(port)}" class="${shown ? 'on' : ''}">in block</button>`);
+  if (!channels) buttons.push(`<button data-act="inblock" data-path="${esc(path)}" data-port="${esc(port)}" class="${shown ? 'on' : ''}">in block</button>`);
   return `<span class="row-actions">${buttons.join('')}</span>`;
 }
 
@@ -783,14 +839,17 @@ function renderInspector() {
   }
   if (selection.kind === 'edge') {
     const c = model.description.connections[selection.index];
+    // A vector is probed whole. Its receiving port exposes the slice when the wire fills that port.
+    const vectorSlice = c.source.channels && declaration(c.source.path, c.source.port)?.shape?.length === 1;
+    const endpoint = vectorSlice && !c.destination.channels ? c.destination : c.source;
     target.innerHTML =
       `<h2>Connection</h2><h3><span class="tag declared">declared</span></h3>` +
       rows([
-        ['source', `<code>${esc(c.source.path)}.${esc(c.source.port)}</code>`],
-        ['destination', `<code>${esc(c.destination.path)}.${esc(c.destination.port)}</code>`],
+        ['source', `<code>${esc(endText(c.source))}</code>`],
+        ['destination', `<code>${esc(endText(c.destination))}</code>`],
         ['owner', `<code>${esc(c.owner)}</code>`],
-        ['signal', esc(signalText(c.source.path, c.source.port))],
-        ['probe', probeButtons(c.source.path, c.source.port)],
+        ['signal', esc(signalText(c.source.path, c.source.port, c.source.channels))],
+        [vectorSlice && c.destination.channels ? 'probe source port' : 'probe', probeButtons(endpoint.path, endpoint.port, vectorSlice ? null : endpoint.channels)],
       ]);
     return;
   }
@@ -808,8 +867,9 @@ function renderInspector() {
         const lines = [
           `${esc(dtypeText(d))} ${esc(resolved)}${declared !== resolved ? ` <span class="muted">from ${esc(declared)}</span>` : ''}`,
           `<span class="muted">${[facts?.rate ? hz(facts.rate.hz) : 'rate unknown', block.storage?.[d.name] ?? 'no storage', facts?.nbytes != null ? bytes(facts.nbytes) : ''].filter(Boolean).join(' · ')}</span>`,
+          sourcesText(path, d.name),
           probeButtons(path, d.name),
-        ];
+        ].filter(Boolean);
         const focus = selection?.kind === 'port' && selection.port === d.name;
         return [`${focus ? '▸ ' : ''}${d.name}`, lines.join('<br>')];
       });
@@ -877,7 +937,7 @@ function renderLive() {
   target.innerHTML = `<h3>Run <span class="tag observed">observed</span></h3>${rows(pairs)}`;
 }
 
-function addScope(path: string, port: string, view: View) {
+function addScope(path: string, port: string, view: View, channel = 0) {
   const id = `s${scopeCounter++}`;
   const card = document.createElement('div');
   card.className = 'scope';
@@ -885,10 +945,9 @@ function addScope(path: string, port: string, view: View) {
   // definition goes with it, so a window that opens after the host replaced its model rebinds by
   // what was clicked, not by whatever it finds first.
   const definition = definitionOf(model, path);
-  const url = `scope.html?${new URLSearchParams({ path, port, view, ...(definition ?? {}) })}`;
   card.innerHTML =
-    `<div class="head"><span><code>${esc(path)}.${esc(port)}</code> · ${view}</span>` +
-    `<span class="row-actions"><a class="pop" href="${esc(url)}" target="_blank" title="Open in its own window. Ctrl-click for a tab.">pop out</a>` +
+    `<div class="head"><span><code>${esc(path)}.${esc(port)}</code> · ${view} <select class="channel" aria-label="Channel" title="Which channel of the port to show"></select></span>` +
+    `<span class="row-actions"><a class="pop" target="_blank" title="Open in its own window. Ctrl-click for a tab.">pop out</a>` +
     `<button aria-label="Remove scope">×</button></span></div>` +
     `<div class="scope-host"></div><div class="stats"></div>` +
     `<div class="away-note">shown in its own window <button class="back">bring back</button></div>`;
@@ -896,7 +955,7 @@ function addScope(path: string, port: string, view: View) {
   $('scopes-empty').style.display = 'none';
   const host = card.querySelector<HTMLElement>('.scope-host')!;
   const scope: Scope = {
-    probe: { id, path, port, channel: 0 },
+    probe: { id, path, port, channel },
     view,
     handle: createScope(host, { view, compact: true }),
     card,
@@ -905,12 +964,21 @@ function addScope(path: string, port: string, view: View) {
     definition,
   };
   scopes.push(scope);
+  showChannels(scope);
+  card.querySelector('select')!.addEventListener('change', (event) => {
+    // Another channel of the same port: the axes are the same, so zoom and markers stay. The probe
+    // gets a new id, so an answer already on its way for the old channel is not drawn as the new one.
+    const channel = Number((event.target as HTMLSelectElement).value);
+    scope.probe = { ...scope.probe, id: `${id}.${channel}`, channel };
+    rebindScope(scope, undefined);
+    void refresh();
+  });
   card.querySelector('a')!.addEventListener('click', (event) => {
     // A plain click moves the scope into a window. With a modifier the browser's own
     // handling opens a tab, which the page cannot follow, so the scope stays here too.
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return;
     event.preventDefault();
-    const opened = window.open(url, `scope-${id}`, 'popup,width=780,height=520');
+    const opened = window.open(scopeUrl(scope), `scope-${id}`, 'popup,width=780,height=520');
     if (!opened) {
       $('error').textContent = 'The browser blocked the pop-out window.';
       return;
@@ -930,6 +998,20 @@ function addScope(path: string, port: string, view: View) {
   });
   markPort(path, port);
   void refresh();
+}
+
+// The same scope as an address, for a window or tab of its own.
+function scopeUrl(scope: Scope): string {
+  const { path, port, channel } = scope.probe;
+  return `scope.html?${new URLSearchParams({ path, port, view: scope.view, channel: String(channel), ...(scope.definition ?? {}) })}`;
+}
+
+// Offer the port's channels, in this model, and keep the pop-out address on the one shown. A port
+// with one channel, or none to choose from, shows no selector.
+function showChannels(scope: Scope) {
+  const { path, port, channel } = scope.probe;
+  showChannelOptions(scope.card.querySelector('select')!, declaration(path, port), channel);
+  scope.card.querySelector<HTMLAnchorElement>('a.pop')!.href = scopeUrl(scope);
 }
 
 // A popped-out scope returns when its window closes or the user asks for it. It was
@@ -1054,7 +1136,8 @@ $('side').addEventListener('click', (event) => {
   const button = (event.target as HTMLElement).closest<HTMLElement>('[data-act]');
   if (!button || button.tagName !== 'BUTTON') return;
   const { act, path = '', port = '', view = 'time', name = '' } = button.dataset;
-  if (act === 'probe') addScope(path, port, view as View);
+  if (act === 'probe') addScope(path, port, view as View, Number(button.dataset.channel));
+  else if (act === 'reveal') void reveal(path);
   else if (act === 'enter') void enter(path);
   else if (act === 'toggle') void toggleCollapsed(path);
   else if (act === 'value') showValue(path, name).catch(showError);
@@ -1132,6 +1215,7 @@ const client = new Client(() => void poll(), bind);
 function rebindScope(scope: Scope, previous: ModelResponse | undefined) {
   scope.meta = undefined;
   scope.unavailable = probeProblem(model, scope.probe, scope.definition) ?? undefined;
+  showChannels(scope);
   if (previous && !scope.unavailable && axesOf(previous, scope.probe) !== axesOf(model, scope.probe)) {
     scope.handle.resetZoom();
     scope.handle.clearMarkers();

@@ -1,4 +1,4 @@
-// Shapes of the server payloads. The description follows Graphion's schema v2.
+// Shapes of the server payloads. The description follows Graphion's schema v3.
 
 import type { Signal } from './dsp';
 
@@ -42,10 +42,19 @@ export interface BlockRecord {
   storage: null | Record<string, string>;
 }
 
+/** A half-open range of a port's channels (its leading axis); null is the whole port. */
+export type Bounds = { start: DimRecord; stop: DimRecord } | null;
+
+export interface Endpoint {
+  path: string;
+  port: string;
+  channels: Bounds;
+}
+
 export interface Connection {
   owner: string;
-  source: { path: string; port: string };
-  destination: { path: string; port: string };
+  source: Endpoint;
+  destination: Endpoint;
 }
 
 export interface Description {
@@ -61,10 +70,11 @@ export interface Facts {
   source: { text: string; uri: string } | null;
   doc: string | null;
   display: { port: string; view: View } | null;
-  ports: Record<string, { nbytes: number | null; rate?: { text: string; hz: number } | null; producer?: string | null }>;
+  ports: Record<string, { nbytes: number | null; rate?: { text: string; hz: number } | null }>;
 }
 
 export interface Position {
+  observation?: 'owner' | 'superseded';
   /** Completed ticks, for progress. */
   tick: number;
   /** The tick stamps are compared with when it is not the completed one: in progress at a pause, or faulted. */
@@ -77,7 +87,8 @@ export interface Position {
   index?: number;
   /** What a host calls the root it is running, such as a sweep point. */
   label?: string;
-  ticks_per_s: number | null;
+  /** When `tick` was true, in seconds on the server's monotonic clock; comparable only within one attachment. */
+  time?: number;
   recording: { path: string; ticks: number } | null;
 }
 
@@ -87,12 +98,22 @@ export interface ModelResponse {
   attachment: string;
   model: string;
   description: Description;
-  /** Every port address mapped to the address of the signal it shows, resolved by the core at attachment. */
-  endpoints: Record<string, string>;
+  /** Every port address mapped to the signals it shows, resolved by the core at attachment. */
+  sources: Record<string, PortSources>;
   facts: Record<string, Facts>;
   origins: Record<string, string>;
   capabilities: string[];
   position: Position;
+}
+
+/**
+ * Where one port's samples come from. `from` lists, in channel order, each terminal (a producer's
+ * output or an external input, as an address `path::port`), the half-open range of this port's
+ * channels it supplies and the range of the terminal's channels those are; null is the whole port.
+ */
+export interface PortSources {
+  axes: number;
+  from: { terminal: string; channels: [number, number] | null; source_channels: [number, number] | null }[];
 }
 
 export interface TraceRecord {

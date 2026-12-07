@@ -165,6 +165,23 @@ if (mode === 'replay') {
     await page.click('#tracebtn');
     await settle();
   }
+  // On first Run the block plots are the whole display. Measure completed draws of one
+  // canvas: a fast model tick count could otherwise hide long gaps between pictures.
+  await page.click('#run');
+  await page.waitForFunction(() => window.spike.state().position.state === 'running');
+  const cadence = await page.$eval('.blk-plot', async (canvas) => {
+    const times = [];
+    const observer = new MutationObserver(() => times.push(performance.now()));
+    observer.observe(canvas, { attributes: true, attributeFilter: ['title'] });
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    observer.disconnect();
+    const gaps = times.slice(1).map((at, i) => at - times[i]).sort((a, b) => a - b);
+    return { draws: times.length, p95: gaps[Math.ceil(0.95 * gaps.length) - 1] ?? Infinity };
+  });
+  report('Run updates the diagram smoothly before a scope is opened',
+    cadence.draws >= 20 && cadence.p95 < 100, `${cadence.draws} draws, 95th percentile gap ${Math.round(cadence.p95)} ms`);
+  await page.click('#run');
+  await page.waitForFunction(() => window.spike.state().position.state === 'idle');
   // With tracing off the model runs untouched: no calls are shown.
   await page.click('#step');
   await settle();
@@ -403,6 +420,93 @@ if (mode === 'replay') {
     report('breadcrumb returns to the root', (await state()).currentRoot === 'root');
   } else {
     console.log('SKIP  composite checks (model has one level)');
+  }
+
+  // A port assembled from several producers: the inspector says where each range of its channels
+  // comes from, a scope chooses among them, and a wire that carries part of a port says which part.
+  const assembled = await page.evaluate(() => {
+    const entry = Object.entries(window.spike.model().sources).find(([, sources]) => sources.from.length > 1);
+    if (!entry) return null;
+    const split = entry[0].lastIndexOf('::');
+    const from = entry[1].from.map((record) => ({ ...record, path: record.terminal.slice(0, record.terminal.lastIndexOf('::')), port: record.terminal.slice(record.terminal.lastIndexOf('::') + 2) }));
+    return { path: entry[0].slice(0, split), port: entry[0].slice(split + 2), from };
+  });
+  if (assembled) {
+    const last = assembled.from.at(-1);
+    const range = `${last.channels[0]}–${last.channels[1] - 1}`;
+    await page.evaluate((path) => window.spike.reveal(path), assembled.path);
+    await settle(500);
+    const said = await page.$$eval('#inspector [data-act=reveal]', (links) => links.map((link) => link.closest('td').textContent));
+    report(
+      'the inspector names the producer of each channel range of an assembled output',
+      assembled.from.every((record) => said.some((line) => line.includes(`channels ${record.channels[0]}–${record.channels[1] - 1} from ${record.path}.${record.port}`))) && said.some((line) => line.includes('assembled_output')),
+      `channels ${range} from ${last.path}.${last.port}`,
+    );
+    const wires = await page.evaluate(() => Object.values(window.spike.graph.getDataModel().cells).map((cell) => cell.value?.text).filter(Boolean));
+    report(
+      'a wire that selects or fills part of a port says which channels',
+      wires.some((label) => label.endsWith(`· ch ${range}`)) && wires.some((label) => label.includes(`→ ch ${range}`)),
+      wires.find((label) => label.includes(`ch ${range}`))?.replace('\n', ' / '),
+    );
+    // A scope on the assembled port starts on channel 0 and offers every channel. The last
+    // producer's first channel must draw that producer's own samples, as NumPy reduces them.
+    await page.evaluate((port) => document.querySelector(`[data-act=probe][data-port="${port}"][data-view=spectrum]`).click(), assembled.port);
+    await until(async () => !!(await scope()).meta?.key);
+    const select = '#scopes .scope:first-child select.channel';
+    const offered = await page.$eval(select, (e) => (e.hidden ? 0 : e.options.length));
+    const strongest = () => page.evaluate(() => window.spike.scopes.at(-1).handle.peakSearch());
+    const first = { key: (await scope()).meta.key, peak: await strongest() };
+    await page.select(select, String(last.channels[0]));
+    await until(async () => (await scope()).meta?.key === `${last.terminal}#0`);
+    const shown = await scope();
+    const peak = await strongest();
+    const ref = await reference({ path: last.path, port: last.port }, 'spectrum');
+    const best = ref.db.indexOf(Math.max(...ref.db));
+    const address = await page.$eval('#scopes .scope:first-child a.pop', (a) => a.href);
+    report(
+      'a scope on an assembled output chooses among its channels and draws the producer of the one chosen',
+      offered === assembled.from.at(-1).channels[1] && first.key === `${assembled.from[0].terminal}#0` && shown.meta.key === `${last.terminal}#0` && shown.probe.channel === last.channels[0] &&
+        peak.index === best && near(peak.y, ref.db[best], 1e-6) && peak.index !== first.peak.index && address.includes(`channel=${last.channels[0]}`),
+      `${offered} channels; channel ${last.channels[0]} peaks in bin ${peak.index} (${peak.y.toFixed(2)} dB), channel 0 in bin ${first.peak.index}`,
+    );
+    await page.click('#scopes .scope:first-child [aria-label="Remove scope"]');
+    // The producer's name is a link to it, even inside a composite that was closed.
+    await page.evaluate((path) => document.querySelector(`#inspector [data-act=reveal][data-path="${path}"]`).click(), last.path);
+    // The selection is noted at once; the inspector follows when the diagram has been laid out again.
+    const name = last.path.split('/').pop();
+    await until(async () => (await text('#inspector h2')).startsWith(name), 6000);
+    report('the producer named in the inspector is a link to that block', (await state()).selection?.path === last.path && (await text('#inspector h2')).startsWith(name), last.path);
+    const bookmark = new URL(address);
+    bookmark.searchParams.set('channel', String(offered + 5));
+    const standalone = await browser.newPage();
+    await standalone.goto(bookmark.href);
+    await standalone.waitForFunction(() => window.popout?.state().unavailable);
+    const options = await standalone.$$eval('#channel option:enabled', (choices) => choices.map((c) => c.value));
+    await standalone.select('#channel', String(last.channels[0]));
+    const recovered = await until(async () => (await scope(standalone, 'popout')).meta?.key === `${last.terminal}#0`);
+    report('a bookmark with a missing channel offers only current channels and can resume plotting',
+      options.length === offered && options.every((value, i) => value === String(i)) && recovered);
+    await standalone.close();
+    await page.bringToFront();
+
+    const slice = await page.evaluate(() => {
+      const { graph, model } = window.spike;
+      const connections = model().description.connections;
+      const cell = Object.values(graph.getDataModel().cells).find((cell) =>
+        cell.value?.kind === 'edge' && connections[cell.value.index].source.channels?.start.value > 0);
+      graph.setSelectionCell(cell);
+      return connections[cell.value.index].source.channels;
+    });
+    const signal = await text('#inspector');
+    await page.click('#inspector [data-act=probe][data-view=time]');
+    const start = slice.start.value;
+    report('a sliced wire reports its width and opens a scope on its first source channel',
+      signal.includes(`[${slice.stop.value - start} ×`) && await until(async () => {
+        const s = await scope();
+        return s.probe.channel === start && !!s.meta?.key;
+      }));
+    await page.click('#scopes .scope:first-child [aria-label="Remove scope"]');
+
   }
 
   // A Control edited in the inspector reaches the model.

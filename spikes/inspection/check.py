@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from spikes.inspection import adapter as live
-from spikes.inspection import fixtures, snapshots, views, wire
+from spikes.inspection import document, fixtures, snapshots, views, wire
 from spikes.inspection.adapter import NumpyFrameAdapter, Unsupported, build_model
 from spikes.inspection.recording import ReplayAdapter
 from spikes.inspection.session import Session
@@ -109,6 +109,38 @@ def ticks_per_second(adapter, seconds, action):
     while time.perf_counter() - started < seconds:
         action()
     return (adapter.position()["tick"] - first) / (time.perf_counter() - started)
+
+
+def check_position_time():
+    """Positions carry the server time of their tick and no rate; each client measures its own."""
+    from fractions import Fraction
+
+    from examples.ber.ber_tb import BerTestbench, bpsk
+    from graphion import Ctx
+    from spikes.inspection.host import HostAdapter
+
+    adapter = NumpyFrameAdapter(build_model("ber"), "ber")
+    session = Session(adapter)
+    before = session.document()["position"]
+    adapter.advance("tick", 1)
+    after = session.document()["position"]
+
+    tb = BerTestbench(constellation=bpsk(), ebn0_db=1.0, seed=0)
+    tb.setup(Ctx(n=64, channels=1, rate=Fraction(1_000_000)))
+    host = HostAdapter("time")
+    hosted = Session(host)
+    host.progress(tb, "BPSK", 0, 2)
+    first = hosted.document()["position"]
+    tb.run()
+    host.progress(tb, "BPSK", 1, 2)
+    second = hosted.document()["position"]
+    report(
+        "positions carry the server time of their tick, and no rate shared by every request",
+        all("ticks_per_s" not in p for p in (before, after, first, second))
+        and after["tick"] == before["tick"] + 1
+        and before["time"] < after["time"] <= time.monotonic()
+        and first["time"] < second["time"] <= time.monotonic(),
+    )
 
 
 def check_model(name):
@@ -271,7 +303,7 @@ def check_publishing(name, session, probes):
     """Check what a running model is asked to copy, and when."""
     adapter = session.adapter
     one = {"probes": probes[:1]}
-    key = session._key(probes[0])
+    key = session._key(probes[0])[0]
 
     # Nobody watching: a running model copies nothing at all.
     session.observe(one)
@@ -321,7 +353,7 @@ def check_publishing(name, session, probes):
     # A second port, watched by another client, joins the same snapshots.
     if len(probes) > 1:
         both = {"probes": probes[:2]}
-        other = session._key(probes[1])
+        other = session._key(probes[1])[0]
         deadline = time.perf_counter() + 1.0
         joined = False
         while time.perf_counter() < deadline and not joined:
@@ -534,7 +566,7 @@ def check_poison():
         faulted["position"]["state"] == "faulted" and frame(faulted, "y") == (None, None, [9.0, 1.0]),
         str(frame(faulted, "y")),
     )
-    old = held.frames[session._key(probe)]
+    old = held.frames[session._key(probe)[0]]
     report(
         "poison: a client holding the old snapshot still sees [1, 1] with tick 1",
         old.data.tolist() == [1.0, 1.0] and old.stamp == 1,
@@ -626,7 +658,7 @@ def check_paused_partial():
         and frame(paused, "y") == (None, None, [2.0, 1.0]),
         f"{frame(paused, 'y')} at {position['at']}",
     )
-    old = held.frames[session._key(request["probes"][0])]
+    old = held.frames[session._key(request["probes"][0])[0]]
     report("partial: the held snapshot keeps [1, 1] at tick 1", old.data.tolist() == [1.0, 1.0] and old.stamp == 1)
     done = session.advance(request)
     report(
@@ -776,6 +808,115 @@ def check_ownership():
     seen = third.advance(request)
     report("ownership: a new observer after both closed observes its first tick", frame(seen, "a")[:2] == (None, 1))
     third.adapter.close()
+
+
+def check_servers():
+    """Two HTTP listeners keep separate sessions while only the newest model observes calls."""
+    from contextlib import ExitStack
+    from threading import Thread
+    from urllib.request import urlopen
+
+    from spikes.inspection.server import InspectionServer
+
+    with ExitStack() as resources:
+
+        def listen(name):
+            client = attach(fixtures.build(fixtures.Pick), name)
+            resources.callback(client.adapter.close)
+            server = resources.enter_context(InspectionServer(0, client.session))
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            resources.callback(thread.join)
+            resources.callback(server.shutdown)
+
+            def request(action, body=None):
+                data = None if body is None else json.dumps(body).encode()
+                with urlopen(f"http://127.0.0.1:{server.server_port}/api/{action}", data, timeout=5) as response:
+                    if response.status == 204:
+                        return None
+                    if data is None:
+                        return json.load(response)
+                    return wire.decode(response.read())[0]
+
+            return request
+
+        first = listen("first")
+        idle = first("observe", {})
+        second = listen("second")
+        lost = first("observe", cursor(idle))
+        first_doc, second_doc = first("document"), second("document")
+        second("trace", {"attachment": second_doc["attachment"], "on": True})
+        stepped = second("advance", {"attachment": second_doc["attachment"]})
+        report(
+            "servers: an idle cursor sees takeover, and each socket keeps its document and execution state",
+            first_doc["model"] == "first"
+            and second_doc["model"] == "second"
+            and first_doc["attachment"] != second_doc["attachment"]
+            and lost is not None
+            and lost["position"]["observation"] == "superseded"
+            and first("observe", cursor(lost)) is None
+            and first("document")["position"]["tick"] == 0
+            and stepped["position"]["tick"] == 1
+            and stepped["position"]["observation"] == "owner"
+            and stepped["trace"],
+        )
+
+
+def check_mixed_ownership():
+    """Exercise ownership on both sides of a host attachment and alongside recording replay."""
+    from spikes.inspection.host import HostAdapter
+
+    request = {"probes": [{"id": "y", "path": "root", "port": "y"}]}
+    first = attach(fixtures.build(fixtures.Count), "live")
+    first.trace({"on": True})
+    with tempfile.TemporaryDirectory() as directory:
+        first.record({"on": True, "path": directory})
+        first.advance(request)
+        first.record({"on": False})
+        replay = Client(Session(ReplayAdapter(directory)))
+        replayed = replay.advance(request)
+        live = first.advance(request)
+        report(
+            "a live model keeps tracing and stamping beside replay",
+            replayed["frames"]["y"]["stamp"] == 1
+            and live["position"]["observation"] == "owner"
+            and live["trace"]
+            and live["frames"]["y"]["stamp"] == 2,
+        )
+    host = HostAdapter()
+    root = fixtures.build(fixtures.Count)
+    host.progress(root, "count", 0, 10)
+    takeover = first.observe({**request, **cursor(live)})
+    host.close()
+    after = first.advance(request)
+    report(
+        "a host supersedes an idle live model permanently, preserving the already observed stamp",
+        takeover is not None
+        and takeover["position"]["observation"] == "superseded"
+        and takeover["frames"]["y"]["stamp"] == 2
+        and after["position"]["observation"] == "superseded"
+        and not after["trace"]
+        and after["frames"]["y"]["stamp"] is None,
+    )
+    first.adapter.close()
+
+    host = HostAdapter()
+    hosted = Session(host)
+    host.progress(root, "count", 0, 10)
+    idle = hosted.observe(request)
+    second = attach(fixtures.build(fixtures.Count), "live")
+    lost = hosted.observe({**request, **cursor(idle)})
+    second.adapter.close()
+    root.run()
+    host.progress(root, "count", 1, 10)
+    host.finish()
+    report(
+        "a waiting host cursor sees takeover before another callback and stays superseded after close",
+        lost is not None
+        and lost["position"]["tick"] == 0
+        and lost["position"]["observation"] == "superseded"
+        and hosted.observe(cursor(lost))["position"]["observation"] == "superseded",
+    )
 
 
 def check_old_recording():
@@ -936,56 +1077,142 @@ def check_first_call_paused():
     adapter.close()
 
 
-def check_endpoints():
-    """Check that the document's endpoint map comes from the core and agrees with every connection record."""
-    from graphion import resolve_endpoint
+def check_sources():
+    """Check that the document's sources come from the core and agree with every connection record."""
+    from graphion import resolve_sources
+
+    def span(rows):
+        return None if rows is None else [rows[0], rows[1]]
 
     for name in ("ber", "ddc", "unbound"):
         adapter = NumpyFrameAdapter(build_model(name), name)
         doc = adapter.document()
-        endpoints = doc["endpoints"]
+        sources = doc["sources"]
         paths = {id(block): path for path, block in adapter.blocks.items()}
         resolved = all(
-            endpoints[f"{path}::{port}"] == f"{paths[id(terminal)]}::{terminal_port}"
+            sources[f"{path}::{port}"]
+            == {
+                "axes": len(field.axes),
+                "from": [
+                    {
+                        "terminal": f"{paths[id(source.block)]}::{source.port}",
+                        "channels": span(source.channels),
+                        "source_channels": span(source.source_channels),
+                    }
+                    for source in resolve_sources(adapter.root, block, port)
+                ],
+            }
             for path, block in adapter.blocks.items()
             for port, field in type(block).schema.items()
             if field.kind in ("In", "Out")
-            for terminal, terminal_port in [resolve_endpoint(adapter.root, block, port)]
         )
-        connections = doc["description"]["connections"]
+
+        def terminals(end, sources=sources):
+            return {record["terminal"] for record in sources[f"{end['path']}::{end['port']}"]["from"]}
+
+        # A connection narrows or forwards its source, so the destination shows nothing else; a
+        # placement into an assembled output adds its source to what the destination shows.
         consistent = all(
-            endpoints[f"{c['destination']['path']}::{c['destination']['port']}"]
-            == endpoints[f"{c['source']['path']}::{c['source']['port']}"]
-            for c in connections
+            terminals(c["source"]) <= terminals(c["destination"])
+            if c["destination"]["channels"]
+            else terminals(c["destination"]) <= terminals(c["source"])
+            for c in doc["description"]["connections"]
         )
-        terminals = {
+        kinds = {
             terminal: type(adapter.blocks[terminal.rpartition("::")[0]]).schema[terminal.rpartition("::")[2]].kind
-            for terminal in endpoints.values()
+            for terminal in document.terminals(doc)
         }
         report(
-            f"{name}: every port's endpoint is the core's, and both ends of each connection share it",
-            resolved and consistent and set(terminals.values()) <= {"In", "Out"},
-            f"{len(endpoints)} ports, {len(set(endpoints.values()))} signals",
+            f"{name}: every port's sources are the core's, and each connection's destination shows its source's",
+            resolved and consistent and set(kinds.values()) <= {"In", "Out"},
+            f"{len(sources)} ports, {len(kinds)} signals",
         )
         if name == "unbound":
             report(
                 "unbound: the forwarded input resolves to the root's own external input",
-                endpoints["root/tune::x"] == "root::x" and terminals["root::x"] == "In",
+                document.signal(doc, "root/tune::x") == (("root::x", 0), None) and kinds["root::x"] == "In",
+            )
+        if name == "ddc":
+            rows = [document.signal(doc, "root/dut::bands", row) for row in range(7)]
+            report(
+                "ddc: each row of the assembled output is a row of the branch that produces it",
+                rows[:6] == [((f"root/dut/ddc{band}/fir::y", row), None) for band in range(3) for row in range(2)]
+                and rows[6] == (None, "no channel 6; the port has 6")
+                and document.signal(doc, "root/scope2::x", 1) == (("root/dut/ddc2/fir::y", 1), None),
+                str(rows[6]),
             )
         adapter.close()
 
 
+def check_selections():
+    """Check a row range of a producer, with and without a channel axis, live and in replay with no model."""
+    session = attach(fixtures.build(fixtures.Selections), "selections")
+    doc = session.document()
+    keys = {
+        "rows": document.signal(doc, "root/sink::x", 1),
+        "past": document.signal(doc, "root/sink::x", 2),
+        "vector": document.signal(doc, "root/sink::v"),
+        "channel of a vector": document.signal(doc, "root/sink::v", 1),
+        "scalar": document.signal(doc, "root/sink::s"),
+    }
+    report(
+        "selections: a port wired to a row range names its producer's rows, and no row beyond its own",
+        keys
+        == {
+            "rows": (("root/src::y", 2), None),
+            "past": (None, "no channel 2; the port has 2"),
+            "vector": (("root/src::v", (2, 4)), None),
+            "channel of a vector": (None, "no channel 1; the port has no channel axis"),
+            "scalar": (("root::s", None), None),
+        },
+        str(keys["past"]),
+    )
+    probes = [
+        {"id": "row", "path": "root/sink", "port": "x", "channel": 1},
+        {"id": "producer row", "path": "root/src", "port": "y", "channel": 2},
+        {"id": "past", "path": "root/sink", "port": "x", "channel": 2},
+        {"id": "vector", "path": "root/sink", "port": "v"},
+        {"id": "whole vector", "path": "root/src", "port": "v"},
+        {"id": "scalar", "path": "root/sink", "port": "s"},
+    ]
+    request = {"probes": probes}
+    with tempfile.TemporaryDirectory() as directory:
+        session.record({"on": True, "path": directory})
+        live = session.advance(request)
+        session.record({"on": False})
+        replayed = Client(Session(ReplayAdapter(directory))).advance(request)
+    shown = {probe["id"]: frame(live, probe["id"]) for probe in probes}
+    report(
+        "selections: each probe shows the rows its port was wired to, and a row it lacks is refused with the reason",
+        shown
+        == {
+            # The producer was observed in tick 1; the scalar is the host's own value and has no stamp.
+            "row": (None, 1, [2.0, 2.0]),
+            "producer row": (None, 1, [2.0, 2.0]),
+            "past": ("no channel 2; the port has 2", None, None),
+            "vector": (None, 1, [20.0, 30.0]),
+            "whole vector": (None, 1, [0.0, 10.0, 20.0, 30.0]),
+            "scalar": (None, None, [3.5]),
+        }
+        and live["frames"]["row"]["key"] == live["frames"]["producer row"]["key"],
+        str(shown["vector"]),
+    )
+    report("selections: replay with no model shows the same rows", comparable(replayed) == comparable(live))
+    session.adapter.close()
+
+
 def check_aliases():
-    """Check that a forwarded port and its producer select the same signal, live and in replay with no model."""
+    """Check that every alias of a signal selects the same samples, live and in replay with no model."""
     pairs = {
-        "forwarded output": (("root/dut", "y0"), ("root/dut/ddc0/fir", "y")),
-        "forwarded input": (("root/dut/ddc0/tune", "x"), ("root/stim", "y")),
-        "connected input": (("root/scope0", "x"), ("root/dut/ddc0/fir", "y")),
+        "forwarded output": (("root/dut/ddc0", "y", 0), ("root/dut/ddc0/fir", "y", 0)),
+        "forwarded input": (("root/dut/ddc0/tune", "x", 1), ("root/stim", "y", 1)),
+        "row of an assembled output": (("root/dut", "bands", 3), ("root/dut/ddc1/fir", "y", 1)),
+        "input wired to rows of an assembled output": (("root/scope2", "x", 1), ("root/dut", "bands", 5)),
     }
     probes = [
-        {"id": f"{label}:{end}", "path": path, "port": port}
+        {"id": f"{label}:{end}", "path": path, "port": port, "channel": channel}
         for label, ends in pairs.items()
-        for end, (path, port) in zip(("alias", "producer"), ends, strict=True)
+        for end, (path, port, channel) in zip(("alias", "producer"), ends, strict=True)
     ]
     request = {"probes": probes}
 
@@ -998,7 +1225,8 @@ def check_aliases():
             and observation.array(alias).tobytes() == observation.array(producer).tobytes()
         )
 
-    session = attach(build_model("ddc"), "ddc")
+    root = build_model("ddc")
+    session = attach(root, "ddc")
     with tempfile.TemporaryDirectory() as directory:
         session.record({"on": True, "path": directory})
         live = [session.advance(request) for _ in range(2)]
@@ -1012,15 +1240,93 @@ def check_aliases():
                 and [comparable(o) for o in replayed] == [comparable(o) for o in live],
                 pairs[label][1][0],
             )
+    # The rows a probe shows are the ones the model itself reads there.
+    last = live[-1]
+    report(
+        "aliases: a probed row holds the samples the model reads at that port",
+        last.array("row of an assembled output:alias").tobytes() == root.dut.bands[3].tobytes()
+        and last.array("input wired to rows of an assembled output:alias").tobytes() == root.scope2.x[1].tobytes(),
+    )
     session.adapter.close()
 
 
+MODEL_FILE = '''
+from fractions import Fraction
+
+from graphion import Array, Block, C, Ctx, N, Out, State
+
+
+class Ramp(Block):
+    """Count upward, one step a tick."""
+
+    y: Array = Out(C, N)
+    count: int = State(default=0)
+
+    def process(self):
+        self.count += 1
+        self.y[...] = self.count
+
+
+def make():
+    root = Ramp()
+    root.setup(Ctx(n=4, channels=2, rate=Fraction(8)))
+    return root
+
+
+built = make()
+'''
+
+
+def check_loading():
+    """Check that any set-up model can be served by reference, and that an unusable reference says why."""
+    by_module = build_model("spikes.inspection.fixtures:selections")
+    with tempfile.TemporaryDirectory() as directory:
+        file = Path(directory) / "my_model.py"
+        file.write_text(MODEL_FILE)
+        session = attach(build_model(f"{file}:make"), "ramp")
+        instance = build_model(f"{file}:built")
+        observation = session.advance({"probes": [{"id": "y", "path": "root", "port": "y", "channel": 1}], "n": 3})
+        doc = session.document()
+        report(
+            "loading: a model is served from module:function, file.py:function or file.py:instance",
+            type(by_module).__qualname__ == "Selections"
+            and type(instance).__qualname__ == "Ramp"
+            and doc["description"]["blocks"][0]["definition"]["qualname"] == "Ramp"
+            and doc["facts"]["root"]["doc"] == "Count upward, one step a tick."
+            and frame(observation, "y") == (None, None, [3.0] * 4),
+            str(frame(observation, "y")),
+        )
+        session.adapter.close()
+    refused = {}
+    for reference in (
+        "nothing",
+        "spikes.inspection.fixtures:Count",
+        "spikes.inspection.fixtures:missing",
+        "spikes.inspection.fixtures:CTX",
+        ":build",
+    ):
+        try:
+            build_model(reference)
+            refused[reference] = ""
+        except ValueError as error:
+            refused[reference] = str(error)
+    report(
+        "loading: an unknown name, a model not set up, a missing attribute and a non-block each say what is wrong",
+        "unknown model 'nothing'" in refused["nothing"]
+        and "not set up" in refused["spikes.inspection.fixtures:Count"]
+        and "no attribute 'missing'" in refused["spikes.inspection.fixtures:missing"]
+        and "not a graphion Block" in refused["spikes.inspection.fixtures:CTX"]
+        and "names no model" in refused[":build"],
+        " | ".join(refused.values()),
+    )
+
+
 def check_old_document():
-    """Check that a recording whose document predates the endpoint map is refused."""
+    """Check that a recording whose document predates the sources map is refused."""
     with tempfile.TemporaryDirectory() as directory:
         manifest = {
             "format": "graphion.inspection.recording/1",
-            "document": {"schema": "graphion.inspection.document/0"},
+            "document": {"schema": "graphion.inspection.document/1"},
         }
         (Path(directory) / "manifest.json").write_text(json.dumps(manifest))
         try:
@@ -1028,7 +1334,7 @@ def check_old_document():
             refused = ""
         except ValueError as error:
             refused = str(error)
-    report("recording: a document without an endpoint map is refused at load", "document/0" in refused, refused)
+    report("recording: a document without a sources map is refused at load", "document/1" in refused, refused)
 
 
 SWEEP = {"points": [0.0, 4.0], "error_target": 50, "bit_cap": 60_000, "frame_size": 4096, "seed": 3}
@@ -1691,6 +1997,7 @@ def check_values():
 
 def main():
     """Run the checks on both example models and the awkward cases."""
+    check_position_time()
     for name in ("ber", "ddc"):
         check_model(name)
     check_unbound()
@@ -1709,10 +2016,14 @@ def main():
     check_scalar_recording()
     check_old_recording()
     check_ownership()
+    check_servers()
+    check_mixed_ownership()
     check_host_profiler()
     check_trace_off_paused()
     check_first_call_paused()
-    check_endpoints()
+    check_sources()
+    check_selections()
+    check_loading()
     check_aliases()
     check_old_document()
     check_host_sweep()

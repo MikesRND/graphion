@@ -25,15 +25,25 @@ uv run --locked python -m spikes.inspection.server --model ddc
 
 Open <http://127.0.0.1:8765/>. `--model ber` serves the BER testbench instead;
 `--port` changes the port. The DDC testbench is the better demonstration
-because it has three levels of hierarchy. The server and everything behind it
-live in [`../inspection`](../inspection/README.md).
+because it has three levels of hierarchy, two ADC channels, and an output
+assembled from three branches. `--model my_module:build` serves any set-up
+model of your own. The server and everything behind it live in
+[`../inspection`](../inspection/README.md).
 
 ## What to try
 
 - Click a block, port or wire: the inspector shows its declared facts and, for
   blocks, what the last run observed. The `source` row is a link that opens
   the defining class in VS Code.
-- **Run** lets the model free-run on its own thread while the page watches;
+- A wire that carries part of a port says which channels: `ch 2–3` for a
+  selected range of its source, `→ ch 2–3` for the range of an assembled
+  output it fills. The label and inspector show the shape the wire carries. Opening a
+  scope on a sliced multichannel wire selects its first source channel.
+- A port that is not its own producer says where its samples come from, one
+  line per channel range for an assembled output (try `dut`). Each name is a
+  link to that block.
+- **Run** lets the model free-run on its own thread while the page watches.
+  The tick rate appears after a quarter second of running observations.
   **Step** runs one root iteration.
 - **Call tracing** switches observation of block calls on or off. Off costs
   the model nothing; on gives the call-order badges, timings and call strip.
@@ -46,6 +56,9 @@ live in [`../inspection`](../inspection/README.md).
   place a marker (two at most; the readout shows their difference). **Peak**
   moves the marker to the largest value in view, and **Auto** switches
   autoscale. None of this talks to the server.
+- A scope on a port with several channels has a channel selector; zoom and
+  markers stay when the channel changes. Try `bands` on `dut`: six channels,
+  two from each branch.
 - With **Auto** on, the range holds still under noise: it widens at once when
   data passes it and narrows after the data has stayed smaller for two to
   four seconds. Reset zoom or a double-click fits it afresh.
@@ -54,9 +67,10 @@ live in [`../inspection`](../inspection/README.md).
   markers, when the window closes or on **bring back**. Ctrl-click opens a tab
   instead and leaves the scope in the page as well. The address names the port
   and view, so it can be bookmarked or opened by hand:
-  `scope.html?path=root/dut&port=y0&view=spectrum`.
-- `in block` draws the port inside the block as a thumbnail, redrawn about
-  five times a second. Click the thumbnail to open its scope.
+  `scope.html?path=root/dut&port=bands&view=spectrum&channel=2`.
+- `in block` draws the port inside the block. On a free-running model these
+  plots follow the display rate (up to 30 updates/s) until you open a scope.
+  Click a plot to open its scope.
 - Open the page in two windows: a step or a run in one shows in the other.
 - `plot` beside an array parameter fetches it on demand (try FIR taps).
 - Edit a Control value in the inspector; it is assigned between iterations.
@@ -90,11 +104,11 @@ with its own servers.
 
 ## Results
 
-Checked in headless Chrome: 29 of 29 checks on live BER, 32 of 32 on live DDC,
-12 of 12 on a DDC recording with no model loaded, 5 of 5 on a model that
-cannot run, 26 of 26 on the BER sweep with pop-outs and server restarts, and
-29 of 29 on the scope alone. The page's transforms pass 56 of
-56 comparisons with NumPy.
+The browser checks exercise live BER and DDC, replay, an unbound model, a
+host-driven sweep, and scopes on both ends of a one-axis vector slice.
+A scope whose bookmarked channel is missing offers the current channels.
+Choosing one resumes plotting. The diagram and standalone scope also show
+when another inspected model has taken over call observation.
 
 - **Ports, wires, containers**: ports are child cells; ELK supplies positions
   and orthogonal bend points; composites are swimlane containers.
@@ -106,6 +120,12 @@ cannot run, 26 of 26 on the BER sweep with pop-outs and server restarts, and
   in-block plots and one scope, an update costs the page about 1 to 2 ms.
 - **Locked topology**: delete, connect, clone and rename are all off; blocks
   can still be moved.
+- **Channel ranges** (description schema 3): the three wires into the DDC's
+  assembled `bands` and the three out of it each name their range, and the
+  inspector lists the producer of each range. A scope on `bands` offers its
+  six channels; in the check, channel 4 draws the first channel of the third
+  branch, with its peak in the bin NumPy finds for that branch, and a
+  different bin from channel 0.
 
 ### Scopes
 
@@ -126,11 +146,13 @@ cannot run, 26 of 26 on the BER sweep with pop-outs and server restarts, and
   side panel and in a window was fetched twice and drawn three times. Now the
   page stops asking for a popped-out signal and stops drawing it. The page
   cannot follow a tab opened with Ctrl-click, so that still copies.
-- **Thumbnails keep their own pace.** A plot inside a block redraws 5 times a
-  second while a scope beside it keeps 27 to 30. A page showing only
-  thumbnails also polls at that pace: 4.7 requests a second in the check
-  instead of about 30. A thumbnail's frames still arrive at the scope's rate
-  when a scope is open in the same page; the request has no per-probe rate.
+- **The plot you watch sets the pace.** On first Run the BER diagram's
+  constellation is the only plot. It follows the model's snapshots at up to
+  30 updates/s. When a scope opens, it takes that rate and the diagram plots
+  become 5 Hz previews. Moving the last scope to a pop-out lets the diagram
+  poll at 5 Hz too. A host-driven model follows the same rule: with no scope
+  open, a plot inside a block redraws on each of the host's publications,
+  about 10 a second in the BER sweep.
 - **Automatic ranges hold still.** Fitting the range to every frame made the
   axes follow that frame's outermost noise sample, and the picture shook at
   the update rate. The range now sits on round values, widens at once and
@@ -196,5 +218,6 @@ what the UI needed:
 Large models (the biggest here has 23 blocks), a VS Code webview, dark theme,
 keyboard access, touch input, Firefox and Safari. For the scopes: a time
 history longer than one frame, cursors shared between windows, a channel
-selector (the address takes `channel=`, the page always asks for 0), screens
-with a pixel ratio above 1, and frames holding NaN.
+selector for the plots inside blocks (they draw channel 0), several channels
+overlaid in one scope, screens with a pixel ratio above 1, and frames holding
+NaN.

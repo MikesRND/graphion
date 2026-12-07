@@ -14,7 +14,7 @@
 // server refuses one meant for another attachment before it takes effect; the
 // client then fetches the current document and leaves the change to the user.
 
-import type { ModelResponse, Observation, Probe } from './types';
+import type { ModelResponse, Observation, Position, Probe } from './types';
 import { decode } from './wire';
 
 export interface Watch {
@@ -41,6 +41,9 @@ export interface ValuePayload {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// A rate over at least a quarter second, so one early or late publication does not make it jump.
+const RATE_WINDOW_S = 0.25;
+
 // Other windows on the same model are told when this one changes it, so they ask at once instead of at their next idle poll.
 const channel = typeof window !== 'undefined' && 'BroadcastChannel' in window ? new BroadcastChannel('graphion-inspection-spike') : null;
 
@@ -53,6 +56,14 @@ export class Client {
   readonly sent: Record<string, number> = {};
   /** Observations dropped because they were about another attachment, for the page's own checks. */
   dropped = 0;
+  /**
+   * Ticks per second while the model runs, measured from the positions of observations this client
+   * accepted and the server times they carry; null until a quarter second of running is observed.
+   */
+  rate: number | null = null;
+  // Where the current rate measurement starts. Cleared by anything that is not running, so idle
+  // time before a Run, or a pause, is never counted.
+  private rateFrom: { tick: number; time: number } | null = null;
   private watched = '';
   private documents = 0;
   // True while the page rebinds to a new document; nothing is applied until it has.
@@ -106,7 +117,26 @@ export class Client {
     // A poll and an action can cross; the older answer must not overwrite the newer.
     if (observation.serial < this.serial) return null;
     this.serial = observation.serial;
+    this.measure(observation.position);
     return observation;
+  }
+
+  // Only accepted observations reach here: the attachment and serial checks have already turned away
+  // late answers, so positions arrive in the order they were published.
+  private measure(position: Position) {
+    const { state, tick, time } = position;
+    const from = this.rateFrom;
+    if (state !== 'running' || time === undefined) {
+      this.rateFrom = null;
+      this.rate = null;
+    } else if (!from || tick < from.tick) {
+      // The first running position, or a reset that counts again from zero.
+      this.rateFrom = { tick, time };
+      this.rate = null;
+    } else if (time - from.time >= RATE_WINDOW_S) {
+      this.rate = (tick - from.tick) / (time - from.time);
+      this.rateFrom = { tick, time };
+    }
   }
 
   /** Fetch the current document; null when a newer document request was sent before this one answered. */
@@ -119,6 +149,9 @@ export class Client {
       this.attachment = model.attachment;
       this.serial = 0;
       this.watched = '';
+      // Server times, like serials, are compared only within one attachment.
+      this.rateFrom = null;
+      this.rate = null;
       this.binding = true;
       try {
         await this.onAttach?.(model);

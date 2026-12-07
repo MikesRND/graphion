@@ -18,8 +18,11 @@ since the last one and the rate cap has passed; a model nobody watches copies
 nothing. While the model is stopped, the asking thread makes one under safe().
 """
 
+import importlib
+import importlib.util
 import inspect
 import os
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -59,12 +62,54 @@ class Stale(Exception):
         self.current = current
 
 
+def load_model(reference):
+    """Load a set-up model named ``module:attribute`` or ``path/to/file.py:attribute``.
+
+    The attribute is a set-up block, or something called with no arguments
+    that returns one. The layer never chooses a context for a model: whoever
+    wrote the model sets it up, as its own host script would.
+    """
+    from graphion import Block
+
+    target, _, attribute = reference.rpartition(":")
+    if not target or not attribute:
+        raise ValueError(f"{reference!r} names no model; give module:attribute or path/to/file.py:attribute")
+    if target.endswith(".py"):
+        path = Path(target).resolve()
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        if spec is None or spec.loader is None:
+            raise ValueError(f"{target} cannot be loaded as a Python file")
+        module = importlib.util.module_from_spec(spec)
+        # As when the file is run as a script: its folder is importable, and the module is
+        # registered so the classes it defines can be found again by name.
+        sys.path.insert(0, str(path.parent))
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+    else:
+        module = importlib.import_module(target)
+    if not hasattr(module, attribute):
+        raise ValueError(f"{target} has no attribute {attribute!r}")
+    value = getattr(module, attribute)
+    root = value if isinstance(value, Block) else value() if callable(value) else value
+    if not isinstance(root, Block):
+        raise ValueError(f"{reference} gave a {type(root).__name__}, not a graphion Block")
+    # Storage is reported only once root setup has succeeded.
+    if root.describe()["blocks"][0]["storage"] is None:
+        raise ValueError(f"{reference} gave a model that is not set up; call setup(ctx) on it first")
+    return root
+
+
 def build_model(name):
-    """Build and set up one of the example testbenches."""
+    """Build and set up a model: an example testbench by its short name, or any model by reference.
+
+    See ``load_model`` for the reference form.
+    """
     from fractions import Fraction
 
     from graphion import Ctx
 
+    if ":" in name:
+        return load_model(name)
     if name == "ber":
         from examples.ber.ber_tb import BerTestbench
         from graphion.dsp.communications import qpsk
@@ -74,8 +119,9 @@ def build_model(name):
     elif name == "ddc":
         from examples.ddc.ddc_tb import ADC_RATE, Testbench
 
+        # Two ADC channels, as the example's own main() runs it: every band is two rows of ``dut.bands``.
         root = Testbench()
-        root.setup(Ctx(rate=ADC_RATE, n=4096, channels=1))
+        root.setup(Ctx(rate=ADC_RATE, n=4096, channels=2))
     elif name == "unbound":
         # A composite whose external input nobody binds: it describes and sets up, but cannot run.
         from examples.blocks.ddc import DDC
@@ -84,26 +130,46 @@ def build_model(name):
         root = DDC(freq=1.0e6)
         root.setup(Ctx(rate=ADC_RATE, n=4096, channels=1))
     else:
-        raise ValueError(f"unknown model {name!r}")
+        raise ValueError(
+            f"unknown model {name!r}; give ber, ddc or unbound, or a model of your own as "
+            "module:attribute or path/to/file.py:attribute"
+        )
     return root
 
 
-def endpoint_map(root, blocks):
-    """Map every In and Out address to the address of its terminal, resolved once by the core.
+def _span(rows):
+    return None if rows is None else [int(rows[0]), int(rows[1])]
 
-    ``blocks`` is ``dict(walk_blocks(root))``. A terminal is the producer's
-    output or an external input of ``root``'s scope, so every alias of one
-    signal maps to the same address, and a probe on any of them reads it.
+
+def source_map(root, blocks):
+    """Map every In and Out address to the signals it shows, resolved once by the core.
+
+    ``blocks`` is ``dict(walk_blocks(root))``. Each entry gives the port's
+    number of axes and, in row order, the terminals its rows come from, as
+    ``graphion.resolve_sources()`` reports them: a producer's output or an
+    external input of ``root``'s scope, the rows of the port it supplies
+    (``channels``) and the rows of the terminal they are (``source_channels``).
+    Either range is ``None`` when it is the whole port. Every alias of a
+    signal names the same terminal, so a probe on any of them reads it.
     """
-    from graphion import resolve_endpoint
+    from graphion import resolve_sources
 
     paths = {id(block): path for path, block in blocks.items()}
     out = {}
     for path, block in blocks.items():
         for name, field in type(block).schema.items():
             if field.kind in ("In", "Out"):
-                terminal, port = resolve_endpoint(root, block, name)
-                out[document.address(path, name)] = document.address(paths[id(terminal)], port)
+                out[document.address(path, name)] = {
+                    "axes": len(field.axes),
+                    "from": [
+                        {
+                            "terminal": document.address(paths[id(source.block)], source.port),
+                            "channels": _span(source.channels),
+                            "source_channels": _span(source.source_channels),
+                        }
+                        for source in resolve_sources(root, block, name)
+                    ],
+                }
     return out
 
 
@@ -176,16 +242,16 @@ def gather_facts(blocks, description):
     return out
 
 
-def presence(blocks, doc, observer, address):
-    """Decide whether a port's samples may be shown: (array, stamp, None) or (None, None, reason).
+def presence(blocks, observer, terminal):
+    """Decide whether a terminal's samples may be shown: (array, stamp, None) or (None, None, reason).
 
     Every live adapter decides here, at a point where the model is between
-    calls. ``blocks`` maps path to block, ``doc`` supplies the endpoint map,
-    and ``observer`` holds the production evidence.
+    calls. ``blocks`` maps path to block, ``terminal`` is an address from the
+    document's sources, and ``observer`` holds the production evidence.
     """
     from graphion import UnavailablePortError
 
-    path, name = document.split_address(document.terminal(doc, address))
+    path, name = document.split_address(terminal)
     block = blocks.get(path)
     if block is None:
         return None, None, "no such block"
@@ -238,9 +304,9 @@ class NumpyFrameAdapter:
         self.blocks = dict(walk_blocks(root))
         description = root.describe()
         # Resolved once per attachment: topology is fixed once a model is built.
-        endpoints = endpoint_map(root, self.blocks)
+        sources = source_map(root, self.blocks)
         self._document = document.compose(
-            description, endpoints, gather_facts(self.blocks, description), self.capabilities, name, document.mint()
+            description, sources, gather_facts(self.blocks, description), self.capabilities, name, document.mint()
         )
 
         # One condition guards every field below. The model thread holds "busy"
@@ -353,7 +419,7 @@ class NumpyFrameAdapter:
         self._publish_due = now + self._publish_period
         tick = self._ticks + 1
         position = {**self.position(), "tick": tick, "attempt": None, "state": "running", "at": None}
-        self._capture(position, (tick, self._stops, self._edits, "running"))
+        self._capture(position, self._mark(position))
 
     def _pause(self, path, entry):
         """Block the model thread before a call until a client resumes it; the observer calls this."""
@@ -403,7 +469,8 @@ class NumpyFrameAdapter:
 
         ``tick`` counts completed ticks, for progress. ``attempt`` is the tick
         a client compares stamps with when it is not the completed one: the
-        tick in progress at a call-step pause, or the one that faulted.
+        tick in progress at a call-step pause, or the one that faulted. ``time``
+        is when ``tick`` was read, in seconds on this process's monotonic clock.
         """
         return {
             "tick": self._ticks,
@@ -412,7 +479,10 @@ class NumpyFrameAdapter:
             "at": self._at,
             "error": self._error,
             "trace": self._trace,
+            "observation": self._observer.status,
             "total": None,
+            # When this tick count was read. Clients measure the tick rate from accepted positions.
+            "time": time.monotonic(),
         }
 
     def read(self, path, name, attachment=None):
@@ -429,29 +499,29 @@ class NumpyFrameAdapter:
         """Return summarized Control and State values of one block; call inside safe()."""
         return {kind: views.summarize_all(members) for kind, members in self._values(path).items()}
 
-    def evidence(self, address):
-        """Decide whether a port's samples may be shown: (array, stamp, None) or (None, None, reason).
+    def evidence(self, terminal):
+        """Decide whether a terminal's samples may be shown: (array, stamp, None) or (None, None, reason).
 
         Probes and the recorder both ask here before copying any bytes, so a
         live view, a recording and its replay agree on presence and stamp.
-        The address resolves to the terminal its signal comes from: an
-        external input, whose samples are the host's and carry no stamp, or a
-        producer's output, which is shown only once a production was seen.
-        Call at a safe point.
+        ``terminal`` is where a signal comes from, as the document's sources
+        name it: an external input, whose samples are the host's and carry no
+        stamp, or a producer's output, which is shown only once a production
+        was seen. Call at a safe point.
         """
-        return presence(self.blocks, self._document, self._observer, address)
+        return presence(self.blocks, self._observer, terminal)
 
-    def _frame(self, address, channel):
-        array, stamp, missing = self.evidence(address)
+    def _frame(self, terminal, row):
+        array, stamp, missing = self.evidence(terminal)
         if missing is not None:
             return Frame(missing=missing)
-        frame = take(array, channel, stamp)
+        frame = take(array, row, stamp)
         if frame.data is not None:
             self.copies += 1
         return frame
 
-    def _mark(self):
-        return (self._ticks, self._stops, self._edits, self._state)
+    def _mark(self, position):
+        return (position["tick"], self._stops, self._edits, position["state"], position["observation"])
 
     def _capture(self, position, mark):
         """Copy everything under lease into a new snapshot and swap it in by reference.
@@ -482,7 +552,7 @@ class NumpyFrameAdapter:
         ``attachment`` is the document ``ports`` were resolved against; this
         adapter has only one, so it is not consulted.
 
-        ``ports`` are ``(address, channel)`` pairs and ``blocks`` are paths; each
+        ``ports`` are ``(terminal, row)`` keys from ``document.signal()`` and ``blocks`` are paths; each
         request renews their lease, and the watched set is the union of every
         client's. While the model runs this takes no lock the model thread
         uses: it arms the next publish and hands out the latest one, which may
@@ -513,8 +583,10 @@ class NumpyFrameAdapter:
             # Stopped, paused, just started or running slowly: no publish is due soon, so read at a safe point.
             with self.safe():
                 latest = self._latest
-                if latest is None or latest.mark != self._mark() or not latest.covers(ports, blocks):
-                    latest = self._capture(self.position(), self._mark())
+                position = self.position()
+                mark = self._mark(position)
+                if latest is None or latest.mark != mark or not latest.covers(ports, blocks):
+                    latest = self._capture(position, mark)
                 # A model running faster than the freshness window publishes from here on.
                 self._armed = self._state == "running"
         return None if since is not None and latest.serial <= since else latest
