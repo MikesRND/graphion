@@ -594,9 +594,14 @@ function applyTrace() {
   renderTrace(total);
 }
 
+function emptyCallText(): string {
+  if (!position.tick && !position.attempt) return 'no completed tick';
+  return 'not observed';
+}
+
 function renderTrace(total: number) {
   const strip = $('trace');
-  $('trace-total').textContent = lastTrace.length ? `${lastTrace.length} calls · ${micros(total)}` : 'none yet';
+  $('trace-total').textContent = lastTrace.length ? `${lastTrace.length} calls · ${micros(total)}` : emptyCallText();
   if (!lastTrace.length || !total) {
     strip.innerHTML = '';
     return;
@@ -931,7 +936,10 @@ function renderLive() {
     const self = calls.reduce((sum, r) => sum + (r.self_us ?? 0), 0);
     pairs.push(['last tick', `${calls.map((r) => r.entry).join(', ')} · ${micros(us)}${self !== us ? ` (self ${micros(self)})` : ''}`]);
   } else {
-    pairs.push(['last tick', '<span class="muted">not called</span>']);
+    // Absence proves a skip only when we saw the whole root call return.
+    const completed = lastTrace.some((r) => r.path === 'root' && r.depth === 0 && r.us !== undefined);
+    const note = completed ? 'not called' : lastTrace.length ? 'not observed so far' : emptyCallText();
+    pairs.push(['last tick', `<span class="muted">${note}</span>`]);
   }
   for (const [name, value] of Object.entries(lastLive?.state ?? {})) pairs.push([`state ${name}`, liveText(value)]);
   for (const [name, value] of Object.entries(lastLive?.controls ?? {})) {
@@ -939,7 +947,8 @@ function renderLive() {
     const input = document.querySelector<HTMLInputElement>(`input.ctl[data-name="${CSS.escape(name)}"]`);
     if (input && document.activeElement !== input && value.kind === 'scalar') input.value = String(value.value);
   }
-  target.innerHTML = `<h3>Run <span class="tag observed">observed</span></h3>${rows(pairs)}`;
+  const tag = lastTrace.length ? ' <span class="tag observed">observed</span>' : '';
+  target.innerHTML = `<h3>Run${tag}</h3>${rows(pairs)}`;
 }
 
 function addScope(path: string, port: string, view: View, channel = 0) {

@@ -39,7 +39,7 @@ serve(testbench)  # blocks; the page then runs the model with Run and Step
 
 ### Feature vectors and a script-owned loop
 
-To step a two-stage classifier from the page, run
+To step a classifier from the page, run
 `uv run --locked python -m spikes.inspection.server --model spikes.inspection.feature_scores:build`.
 Step once and inspect the rectifier's input. The source link leads to the
 linear scorer. Its three input features give class scores of `[7, -3]`.
@@ -54,7 +54,18 @@ iteration and after each run. The browser watches alternating score vectors
 from safe copies. The first observed production can be stamped. Later
 publications report unknown freshness because this host leaves continuous
 call observation off. The iteration count identifies the safe copy point.
-Both the model and the host API live under `spikes/`.
+The `review` stage computes a decision margin on odd iterations and retains
+its previous output on even ones. Open an array scope on `root/review.margin`.
+With live tracing enabled, tick 2 retains tick 1's margin and tick 3 stamps a
+new production. Both values are 7. In the host loop both readouts say
+“tick unknown”. The stage's `evaluations` state counts actual productions,
+so the browser check can independently verify which iteration ran it.
+A generic scope lacks that model-specific evidence.
+
+The inspector and footer report “not observed” when call records are
+unavailable. An absent block is reported as “not called” only for a complete
+root call trace. The model uses the same importable block definitions in
+both modes so bookmarked scopes can rebind.
 
 ### Replay and the BER sweep
 

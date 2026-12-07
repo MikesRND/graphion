@@ -93,13 +93,13 @@ fi
 
 echo "== feature scores, live and then script-owned"
 if serve --model spikes.inspection.feature_scores:build; then
-  node "$UI/classifier.check.mjs" "http://127.0.0.1:$PORT/" live || status=1
+  node "$UI/classifier.check.mjs" "http://127.0.0.1:$PORT/" live "$work/classifier-bookmark" || status=1
   stop
 else
   status=1
 fi
 if start_server spikes.inspection.feature_scores --port "$PORT"; then
-  node "$UI/classifier.check.mjs" "http://127.0.0.1:$PORT/" host || status=1
+  node "$UI/classifier.check.mjs" "http://127.0.0.1:$PORT/" host "$work/classifier-bookmark" || status=1
   stop
 else
   status=1

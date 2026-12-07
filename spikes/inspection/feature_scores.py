@@ -5,7 +5,7 @@ from fractions import Fraction
 
 import numpy as np
 
-from graphion import Array, Block, Ctx, In, Out, Param
+from graphion import Array, Block, Ctx, In, Out, Param, State
 
 
 class LinearScores(Block):
@@ -31,24 +31,43 @@ class Rectifier(Block):
         np.maximum(self.scores, 0, out=self.positive)
 
 
+class Margin(Block):
+    """Compare the two classes when the classifier requests a decision."""
+
+    scores: Array = In(2)
+    margin: Array = Out(1)
+    evaluations: int = State(default=0)
+
+    def process(self):
+        """Write the signed score difference and count this decision."""
+        self.margin[0] = self.scores[0] - self.scores[1]
+        self.evaluations += 1
+
+
 class Classifier(Block):
-    """Expose the scores and rectify negative values in a second stage."""
+    """Score every input and evaluate a decision margin on odd iterations."""
 
     features: Array = In(3)
     positive_scores: Array = Out(2)
+    iterations: int = State(default=0)
 
     def build(self):
         """Connect the input vector to the scoring stage."""
         self.linear = self.child("linear", LinearScores(weights=np.array([[1.0, -1.0, 2.0], [-1.0, 1.0, 0.0]])))
         self.rectifier = self.child("rectifier", Rectifier())
+        self.review = self.child("review", Margin())
         self.connect(self, "features", self.linear, "features")
         self.connect(self.linear, "scores", self.rectifier, "scores")
         self.connect(self.rectifier, "positive", self, "positive_scores")
+        self.connect(self.rectifier, "positive", self.review, "scores")
 
     def process(self):
         """Run the scorer before its consumer."""
         self.linear.run()
         self.rectifier.run()
+        self.iterations += 1
+        if self.iterations % 2:
+            self.review.run()
 
 
 def build(features=None):
@@ -85,5 +104,8 @@ def main():
 
 
 if __name__ == "__main__":
+    # Use the importable model definitions in both modes so saved probes rebind across a restart.
+    from spikes.inspection.feature_scores import main as run_host
+
     with suppress(KeyboardInterrupt):
-        main()
+        run_host()
