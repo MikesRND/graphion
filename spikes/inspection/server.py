@@ -202,17 +202,20 @@ def serve_adapter(adapter, label, port=8765, runner=None):
 
 
 @contextmanager
-def inspect_host(name, port=8765):
+def inspect_host(name, port=8765, *, observe_calls=False):
     """Serve read-only inspection for the lifetime of a script-owned loop.
 
     Call host.progress(root, label, completed, total) between iterations,
     starting at zero before the first run. Use None for an unknown total.
+    With observe_calls=True, each outer root.run() counts as one iteration;
+    progress can publish less often. Snapshots include stamps and the most
+    recent iteration's call records. Execution remains script-owned.
     A finite loop can call host.finish() and keep the context open to inspect
     its final publication. Exiting releases the observer and listening socket.
     """
     from spikes.inspection.host import HostAdapter
 
-    host = HostAdapter(name)
+    host = HostAdapter(name, observe_calls=observe_calls)
     with InspectionServer(port, Session(host)) as server:
         listener = threading.Thread(target=server.serve_forever, name="inspection-http")
         listener.start()

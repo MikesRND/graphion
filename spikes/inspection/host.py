@@ -9,7 +9,8 @@ from that hook and nothing else:
   sources, a new document is composed under a freshly minted attachment id,
   and the shared observer is armed for the root's first iteration. That
   observation ends when the root's first ``run()`` returns, since the next
-  callback may come many iterations later.
+  callback may come many iterations later. With observe_calls enabled each
+  root.run starts a new trace and advances the observer's iteration count.
 - Every callback publishes a snapshot, copied on the host's thread with the
   same frame-copy routine and watched set as the live adapter. Request threads
   only ever read published snapshots, so polling and socket writes stay off
@@ -19,7 +20,7 @@ from that hook and nothing else:
   the same serial: from those frames if its signal was captured, alias or
   not, and otherwise as not captured.
 
-Clients can watch but not drive: the adapter advertises no execution, trace,
+Clients can watch but not drive: the adapter advertises no execution, trace-control,
 write or record capability, and refuses those calls.
 """
 
@@ -131,8 +132,11 @@ class HostAdapter:
 
     capabilities = frozenset({"host", "values.fetch"})
 
-    def __init__(self, name="host"):
+    def __init__(self, name="host", *, observe_calls=False):
         self.name = name
+        self.observe_calls = observe_calls
+        if observe_calls:
+            self.capabilities = self.capabilities | {"trace.calls"}
         # Host-thread state: the root being driven, and its observer.
         self._attached = None
         self._observer = None
@@ -176,7 +180,13 @@ class HostAdapter:
         self._transition("progress")
         attached = self._attached
         if attached is None or attached.root is not root:
-            attached = self._attach(root, label)
+            attached = self._attach(root, label, frame)
+        elif self.observe_calls:
+            # A successor may have observed this interval. Invalidate before copying the buffers.
+            if not self._observer.owner:
+                self._observer.unobserved()
+            elif self._observer.tick != frame:
+                raise ValueError("observed host progress must count one completed root.run() per iteration")
         elif not self._observer.blind and (frame > 1 or (frame == 1 and attached.superseded and self._observer.first)):
             # Later iterations run unwatched. A takeover can also leave the first iteration unseen.
             self._observer.unobserved()
@@ -187,15 +197,23 @@ class HostAdapter:
                 {"event": "attached", "attachment": attached.id, "label": label, "serial": self._serial}
             )
 
-    def _attach(self, root, label):
+    def _attach(self, root, label, frame):
         attached = _Attachment(root, label, self.capabilities, self.name)
         if self._observer is not None:
             self._observer.close()
         self._observer = Observer(
-            root, {id(block): path for path, block in attached.blocks.items()}, lambda: self._lost_observation(attached)
+            root,
+            {id(block): path for path, block in attached.blocks.items()},
+            lambda: self._lost_observation(attached),
+            count_root_runs=self.observe_calls,
         )
-        # Arms the first-iteration observation; it ends at the root's first return.
-        self._observer.begin(1)
+        if self.observe_calls:
+            if frame:
+                self._observer.unobserved()
+            self._observer.tick = frame
+            self._observer.set_trace(True)
+        else:
+            self._observer.begin(frame + 1)
         self._attached = attached
         return attached
 
@@ -206,7 +224,7 @@ class HostAdapter:
             attached.superseded = True
             if self._published and self._published[0] is attached:
                 latest = self._published[1]
-                self._swap(attached, latest.frames, latest.values, latest.position)
+                self._swap(attached, latest.frames, latest.values, latest.position, latest.spans)
 
     def finish(self):
         """Note that the host is done with its last root; publish that once and keep serving it."""
@@ -229,7 +247,11 @@ class HostAdapter:
             # The one terminal publication: same frames, a new position, the next serial. A client
             # waiting on the previous serial wakes with it; nothing is published after it.
             self._swap(
-                attached, latest.frames, latest.values, {**latest.position, "state": self._state, "error": error}
+                attached,
+                latest.frames,
+                latest.values,
+                {**latest.position, "state": self._state, "error": error},
+                latest.spans,
             )
         self.history.append({"event": self._state, "attachment": attachment, "serial": self._serial, "error": error})
 
@@ -240,7 +262,7 @@ class HostAdapter:
             "state": self._state,
             "at": None,
             "error": self._error,
-            "trace": False,
+            "trace": self.observe_calls and self._observer.owner,
             "total": frames,
             "index": frame,
             "label": attached.label,
@@ -253,9 +275,11 @@ class HostAdapter:
         frames_out = {key: self._frame(attached, *key) for key in ports}
         values = {path: copy_values(attached.blocks.get(path)) for path in blocks}
         self.publishes += 1
-        self._swap(attached, frames_out, values, self._position(attached, frame, frames))
+        position = self._position(attached, frame, frames)
+        spans = [dict(span) for span in self._observer.spans] if position["trace"] else []
+        self._swap(attached, frames_out, values, position, spans)
 
-    def _swap(self, attached, frames, values, position):
+    def _swap(self, attached, frames, values, position, spans):
         with self._news:
             # A concurrent takeover can publish between capture and swap. Its status is
             # permanent for this attachment, including the final publication.
@@ -267,7 +291,7 @@ class HostAdapter:
                 self._serial,
                 time.monotonic(),
                 position,
-                [],
+                spans,
                 False,
                 frames,
                 values,

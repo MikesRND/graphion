@@ -105,6 +105,13 @@ else
   status=1
 fi
 
+if start_server spikes.inspection.feature_scores --port "$PORT" --observe-calls; then
+  node "$UI/classifier.check.mjs" "http://127.0.0.1:$PORT/" observed-host "$work/classifier-bookmark" || status=1
+  stop
+else
+  status=1
+fi
+
 # This check starts the server itself: one case restarts it under the open page.
 echo "== the BER sweep, host-driven and read-only"
 node "$UI/sweep.check.mjs" "$PORT" "$SHOTS" | grep -E "FAIL|passed" || status=1

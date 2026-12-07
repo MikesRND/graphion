@@ -60,7 +60,21 @@ With live tracing enabled, tick 2 retains tick 1's margin and tick 3 stamps a
 new production. Both values are 7. In the host loop both readouts say
 “tick unknown”. The stage's `evaluations` state counts actual productions,
 so the browser check can independently verify which iteration ran it.
-A generic scope lacks that model-specific evidence.
+A generic scope lacks that model-specific evidence in the default host mode.
+
+Run `uv run --locked python -m spikes.inspection.feature_scores --observe-calls`
+to keep the observer armed. Equivalently, pass `observe_calls=True` to
+`inspect_host()`. Each outer `root.run()` is one iteration. The review margin's
+stamps are 1, 1, 3, 3 on the first four ticks; the call strip explains the skips.
+A progress callback may span several runs. Its snapshot shows the last run's
+calls and each output's own production tick, including a production between
+callbacks. Run, pause, step and trace settings remain under script control.
+
+If another model takes observation, the existing publication retains its
+evidence. Before copying signals again, the host drops the old stamps. If a
+producer raises during a write, the host can call `host.fail(error)` and keep
+serving the context. The fault publication retains the previous safe samples,
+state, stamps and calls.
 
 The inspector and footer report “not observed” when call records are
 unavailable. An absent block is reported as “not called” only for a complete
@@ -215,7 +229,7 @@ hook is `progress(tb, name, frame, frames)`, called with `frame` 0 before the
 first iteration and then about ten times a second. `host.py` is fed from that
 hook and nothing else.
 
-**The host's thread is the only publisher.** The host session's lifecycle is
+**The host's thread is the only one that copies model state.** The host session's lifecycle is
 small, and every transition is made by the host's thread; a transition from
 any other thread, or one the table lacks, is refused.
 
@@ -410,16 +424,18 @@ and at 109.6% (109–122) of bare, with bare itself at 1106 and 881 ticks/s.
 An attached model cannot be faster than the same model alone, so the bare
 loop on the main thread and the adapter's loop on its own thread are no
 longer comparable for this model; other work was running on the machine
-too. Why was not found. What was measured cleanly:
+too. The cause remains open. Two other measurements were reported:
 
 - BER, same harness, five rounds: 100.1% (99–102) attached and unwatched,
   98.4% (98–99) with four probes and one client, 95.6% (94–99) with three
   clients, 95.2% (92–97) traced and unwatched. All within the spread of the
   table above.
-- Call tracing on the DDC, measured in one thread's terms (the adapter's own
-  loop with tracing off, then on, five alternating one-second rounds): 89.0%
+- A scratch DDC measurement used the adapter's own
+  loop with tracing off, then on, for five alternating one-second rounds: 89.0%
   (87–90) with one ADC channel and 92.5% (91–94) with two, which is 69 and
-  83 µs a tick. The observer's cost per call did not change.
+  83 µs a tick. The measurement script is outside this repo. A separate
+  scratch run of an observed classifier host on one machine, three rounds,
+  reported about 8 µs extra per iteration. These figures describe those runs.
 
 Each client received 29.2 updates a second in every polled row, before and
 after. An update is 549 kB for BER and 45 kB for DDC now; it was 19 kB and
@@ -530,8 +546,8 @@ includes it.
   There is no selection, decimation or size cap.
 - **Call stepping follows the traced order**; there are no breakpoints on a
   chosen block or condition.
-- **One observer at a time.** `sys.monitoring` callbacks and masks belong to
-  the interpreter, so the newest observer owns them. An older one stops
+- **One observer at a time in the spike.** Graphion reserves one CPython
+  monitoring tool and gives its callbacks to the newest observer. An older one stops
   observing; closing it leaves its successor untouched. Graphion reserves a
   free tool id (3 or 4 first), never one a profiler or debugger already holds,
   and fails to attach if none is free. The last observer to close releases it.

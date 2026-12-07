@@ -920,6 +920,106 @@ def check_mixed_ownership():
     )
 
 
+def check_observed_host():
+    """Check production stamps and call records across publication gaps, takeover and replacement."""
+    from spikes.inspection.feature_scores import build
+    from spikes.inspection.host import HostAdapter
+
+    host = HostAdapter(observe_calls=True)
+    session = Session(host)
+    root = build()
+    request = {
+        "probes": [
+            {"id": "margin", "path": "root/review", "port": "margin"},
+            {"id": "scores", "path": "root/linear", "port": "scores"},
+        ]
+    }
+    host.progress(root, "classifier", 0, None)
+    session.observe(request)
+    history = []
+    for tick in range(1, 5):
+        root.run()
+        host.progress(root, "classifier", tick, None)
+        seen = session.observe(request)
+        history.append((seen["frames"]["margin"]["stamp"], any(s["path"] == "root/review" for s in seen["trace"])))
+    report(
+        "an observed host distinguishes held and recomputed margins",
+        history == [(1, True), (1, False), (3, True), (3, False)],
+    )
+
+    root.run()
+    root.run()
+    host.progress(root, "classifier", 6, None)
+    sparse = session.observe(request)
+    report(
+        "sparse progress keeps tick 5's margin and publishes only tick 6's calls",
+        frame(sparse, "margin") == (None, 5, [7.0])
+        and sparse["frames"]["scores"]["stamp"] == 6
+        and [s["path"] for s in sparse["trace"]] == ["root", "root/linear", "root/rectifier"],
+    )
+
+    other = attach(fixtures.build(fixtures.Count), "successor")
+    lost = session.observe({**request, **cursor(sparse)})
+    other.adapter.close()
+    root.features = np.array([2.0, 3.0, 4.0])
+    root.run()
+    host.progress(root, "classifier", 7, None)
+    next_tick = session.observe(request)
+    report(
+        "takeover preserves the last safe copy and drops evidence before copying rewritten outputs",
+        lost["position"]["observation"] == "superseded"
+        and comparable(lost) == comparable(sparse)
+        and frame(next_tick, "scores") == (None, None, [7.0, 1.0])
+        and frame(next_tick, "margin") == (None, None, [6.0])
+        and not next_tick["trace"]
+        and not next_tick["position"]["trace"],
+    )
+
+    root = build()
+    host.progress(root, "next classifier", 0, None)
+    session.observe(request)
+    root.run()
+    host.progress(root, "next classifier", 1, None)
+    rebound = session.observe(request)
+    report(
+        "a replacement root starts its own observed tick sequence",
+        rebound["attachment"] != lost["attachment"] and stamps(rebound) == [1, 1] and bool(rebound["trace"]),
+    )
+    host.finish()
+
+
+def check_observed_host_fault():
+    """Check that a partial write leaves the last published samples, stamp and trace intact."""
+    from spikes.inspection.host import HostAdapter
+
+    root = fixtures.build(fixtures.Poison)
+    host = HostAdapter(observe_calls=True)
+    session = Session(host)
+    request = {"probes": [{"id": "y", "path": "root/ones", "port": "y"}], "inspect": "root/ones"}
+    host.progress(root, "poison", 0, 3)
+    session.observe(request)
+    for tick in (1, 2):
+        root.run()
+        host.progress(root, "poison", tick, 3)
+    before = session.observe(request)
+    root.ones.poison = True
+    try:
+        root.run()
+    except RuntimeError as error:
+        host.fail(error)
+    terminal = session.observe(request)
+    report(
+        "a faulted observed host keeps its completed tick even after the producer changed its first sample",
+        root.ones.y.ravel().tolist() == [9.0, 1.0]
+        and terminal["position"]["state"] == "faulted"
+        and terminal["position"]["tick"] == 2
+        and frame(terminal, "y") == (None, 2, [1.0, 1.0])
+        and terminal["trace"] == before["trace"]
+        and terminal["live"] == before["live"],
+    )
+    host.close()
+
+
 def check_old_recording():
     """Check that a recording in the previous format is refused when its manifest loads."""
     with tempfile.TemporaryDirectory() as directory:
@@ -2022,6 +2122,8 @@ def main():
     check_ownership()
     check_servers()
     check_mixed_ownership()
+    check_observed_host()
+    check_observed_host_fault()
     check_host_profiler()
     check_trace_off_paused()
     check_first_call_paused()

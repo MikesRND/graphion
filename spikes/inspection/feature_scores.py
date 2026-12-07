@@ -87,12 +87,13 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--observe-calls", action="store_true", help="track production ticks and show block calls")
     args = parser.parse_args()
     # Graphion exposes inputs as read-only views. The host keeps the writable storage it bound.
     features = np.array([4.0, 1.0, 2.0])
     root = build(features)
     inputs = ([4.0, 1.0, 2.0], [2.0, 3.0, 4.0])
-    with inspect_host("feature scores", port=args.port) as host:
+    with inspect_host("feature scores", port=args.port, observe_calls=args.observe_calls) as host:
         iteration = 0
         host.progress(root, "classifier", iteration, None)
         while True:

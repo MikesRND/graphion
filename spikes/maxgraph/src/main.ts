@@ -632,7 +632,10 @@ function renderPosition() {
   const rate = client.rate != null && position.state === 'running' ? `${Math.round(client.rate).toLocaleString('en-US')} ticks/s` : '';
   const where = position.state === 'paused' && position.at ? `paused before ${position.at.path} · ${position.at.entry}` : position.state;
   $('status').textContent = [where, rate].filter(Boolean).join(' · ');
-  if (position.state === 'faulted') $('error').textContent = `Model failed: ${position.error}. Reset to continue.`;
+  if (position.state === 'faulted') {
+    const detail = can('host') ? 'Showing the last published tick.' : 'Reset to continue.';
+    $('error').textContent = `Model failed: ${position.error}. ${detail}`;
+  }
   $('tracebtn').classList.toggle('on', position.trace);
   $('record').classList.toggle('on', !!position.recording);
   $('record').textContent = position.recording ? `Stop recording (${position.recording.ticks})` : 'Record';

@@ -68,7 +68,7 @@ class Observer:
     stops observing.
     """
 
-    def __init__(self, root, paths, on_superseded=None):
+    def __init__(self, root, paths, on_superseded=None, *, count_root_runs=False):
         global _owner
         from graphion.profile.numpy_frame.block import Block
 
@@ -77,7 +77,8 @@ class Observer:
         self.on_superseded = on_superseded
         self.root = root
         self._paths = paths
-        # The iteration in progress; the adapter sets it, since only it knows how many ran unobserved.
+        # A continuously observed host can publish sparsely: each outer root.run starts one tick.
+        self._count_root_runs = count_root_runs
         self.tick = 0
         self.trace = False
         self.pause = None
@@ -289,6 +290,9 @@ class Observer:
             return
         entry = self._entries[code]
         self._reconcile(frame)
+        if self._count_root_runs and path == "root" and entry == "run" and not self._stack:
+            self.tick += 1
+            self.spans = []
         # The root's own call is the iteration itself; pausing there would stop before anything ran.
         if self.pause is not None and self._stack:
             started = time.perf_counter_ns()

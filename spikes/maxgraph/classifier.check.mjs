@@ -4,6 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import puppeteer from 'puppeteer-core';
 
 const [url, mode, bookmarkFile] = process.argv.slice(2);
+const observedHost = mode === 'observed-host';
 const browser = await puppeteer.launch({
   executablePath: process.env.CHROME ?? '/usr/bin/google-chrome',
   args: ['--no-sandbox'],
@@ -12,7 +13,9 @@ try {
   const page = await browser.newPage();
   await page.goto(url);
   await page.waitForFunction(() => window.spike?.cellByPath.size);
-  assert.equal(await page.$eval('#step', (button) => button.hidden), mode === 'host');
+  for (const id of ['step', 'run', 'stepcall', 'tracebtn']) {
+    assert.equal(await page.$eval(`#${id}`, (button) => button.hidden), mode !== 'live');
+  }
   if (mode === 'live') {
     await page.click('#step');
     await page.waitForFunction(() => window.spike.state().position.tick === 1);
@@ -33,10 +36,11 @@ try {
   } else {
     // The host alternates two feature vectors. Inspect both publications and their evidence.
     for (const expected of [-3, 1]) {
-      await page.waitForFunction((score) => {
+      await page.waitForFunction((score, observed) => {
         const { handle, meta } = window.spike.scopes.at(-1);
-        return meta?.stamp === null && handle.addMarker(1).y === score;
-      }, {}, expected);
+        const stamp = observed ? window.spike.state().position.tick : null;
+        return meta?.stamp === stamp && handle.addMarker(1).y === score;
+      }, {}, expected, observedHost);
     }
   }
   await page.evaluate(() => window.spike.select({ kind: 'port', path: 'root/review', port: 'margin' }));
@@ -57,21 +61,26 @@ try {
     }
   } else {
     // The block's own counter is independent ground truth. An even iteration holds its last
-    // value, an odd one recomputes it. Both scope readouts contain the same bytes and stamp.
+    // value, an odd one recomputes it. Only the observed host can explain the identical bytes.
     for (const parity of [0, 1]) {
-      await page.waitForFunction((parity) => {
+      await page.waitForFunction((parity, observed) => {
         const tick = window.spike.state().position.tick;
         const scope = window.spike.scopes.at(-1);
         const counter = Array.from(document.querySelectorAll('#live tr')).find((row) =>
           row.cells[0].textContent === 'state evaluations')?.cells[1].textContent;
+        const produced = parity === 1;
+        const lastProduction = produced ? tick : tick - 1;
+        const stamp = observed ? lastProduction : null;
+        const calls = observed ? (produced ? 'run ·' : 'not called') : 'not observed';
         return tick > 2 && tick % 2 === parity && counter === String(Math.ceil(tick / 2))
-          && scope.meta?.stamp === null && scope.handle.addMarker(0).y === 7
-          && scope.stats.textContent.includes('tick unknown');
-      }, {}, parity);
+          && document.querySelector('#live').textContent.includes(calls)
+          && scope.meta?.stamp === stamp && scope.handle.addMarker(0).y === 7
+          && scope.stats.textContent.includes(observed ? (produced ? '· fresh' : '· stale') : 'tick unknown');
+      }, {}, parity, observedHost);
     }
-    assert.equal(await page.$eval('#trace-total', (el) => el.textContent), 'not observed');
-    assert.ok((await page.$eval('#live', (el) => el.textContent)).includes('not observed'));
-    assert.equal(await page.$('#live h3 .tag'), null);
+    const footer = await page.$eval('#trace-total', (el) => el.textContent);
+    assert.match(footer, observedHost ? /calls/ : /not observed/);
+    assert.equal(!!await page.$('#live h3 .tag'), observedHost);
   }
   if (mode === 'live') {
     const bookmark = await page.$eval('#scopes .scope:first-child a.pop', (anchor) => anchor.href);
