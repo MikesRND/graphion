@@ -24,8 +24,7 @@ def anchors(text):
 
 
 def pages():
-    archived_plans = DOCS / "plans" / "done"
-    found = sorted(page for page in DOCS.rglob("*.md") if not page.is_relative_to(archived_plans))
+    found = sorted(DOCS.rglob("*.md"))
     return found + sorted((ROOT / "examples").rglob("*.md")) + [ROOT / "README.md", ROOT / "AGENTS.md"]
 
 
