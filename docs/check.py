@@ -25,7 +25,9 @@ def anchors(text):
 
 def pages():
     found = sorted(DOCS.rglob("*.md"))
-    return found + sorted((ROOT / "examples").rglob("*.md")) + [ROOT / "README.md", ROOT / "AGENTS.md"]
+    found.extend(sorted((ROOT / "examples").rglob("*.md")))
+    found.extend(sorted((ROOT / "workbench").glob("*.md")))
+    return [*found, ROOT / "README.md", ROOT / "AGENTS.md"]
 
 
 def check_pages(pages):

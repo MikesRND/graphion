@@ -15,6 +15,9 @@ Run the [examples](examples/README.md) for live or saved spectra, time traces an
 with shared example block and plotting libraries. The development environment
 includes Matplotlib for plotting.
 
+The repository-local [Workbench exporter](workbench/README.md) writes JSON
+structure documents for configured models without running a frame.
+
 Supported in this release:
 
 - Declarative blocks with Params, Controls, State and In/Out ports, named axes and
