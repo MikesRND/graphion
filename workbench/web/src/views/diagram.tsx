@@ -1,6 +1,6 @@
 // The diagram view. It draws a finished drawing with React Flow and lets the reader
-// pan, zoom and fit. Nothing in it can move a block or change a connection.
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+// follow links, pan, zoom and fit. Nothing in it can move a block or change a connection.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   ControlButton,
@@ -14,15 +14,21 @@ import {
   type Node,
   type NodeProps,
   type ReactFlowInstance,
+  type Viewport,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import './diagram.css'
 import type { Drawing, DrawnNode, DrawnWire } from '../layout/drawing'
 import { BLOCK, FONTS, LABEL } from '../layout/metrics'
-import type { MountView, ViewHost } from './host'
+import type { View, ViewHost } from './host'
 import { wirePath } from './path'
 
-type DiagramNode = Node<{ node: DrawnNode }, 'node'>
+interface Navigation {
+  linkTo: (scope: string) => string
+  viewports: Map<string, Viewport>
+}
+
+type DiagramNode = Node<{ node: DrawnNode; href: string | undefined }, 'node'>
 type DiagramWire = Edge<{ wire: DrawnWire }, 'wire'>
 
 // ELK includes the outer routes, labels and margin. React Flow's fitView only
@@ -51,7 +57,7 @@ const METRICS = {
   '--block-padding': `${BLOCK.padding}px`,
 } as CSSProperties
 
-function NodeBox({ data: { node } }: NodeProps<DiagramNode>) {
+function NodeBox({ data: { node, href } }: NodeProps<DiagramNode>) {
   return (
     <div
       className={`wb-node wb-${node.kind}${node.composite ? ' wb-composite' : ''}`}
@@ -79,6 +85,19 @@ function NodeBox({ data: { node } }: NodeProps<DiagramNode>) {
           )}
         </div>
       ))}
+      {href && (
+        <a
+          className="wb-open nopan"
+          href={href}
+          draggable={false}
+          title={`Open ${node.title}`}
+          aria-label={`Open ${node.title}`}
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.8" />
+          </svg>
+        </a>
+      )}
     </div>
   )
 }
@@ -117,18 +136,34 @@ function WirePath({ data }: EdgeProps<DiagramWire>) {
 const nodeTypes = { node: NodeBox }
 const edgeTypes = { wire: WirePath }
 
-function Diagram({ host, drawing }: { host: ViewHost; drawing: Drawing }) {
+interface DiagramProps {
+  host: ViewHost
+  drawing: Drawing
+  navigation: Navigation | undefined
+}
+
+function Diagram({ host, drawing, navigation }: DiagramProps) {
   const [flow, setFlow] = useState<ReactFlowInstance<DiagramNode, DiagramWire> | null>(null)
   const [fit, setFit] = useState(() => fitDrawing(drawing, host.container))
-  // The view shows the whole drawing until the reader pans or zooms. After that a
-  // resize leaves their view alone, and the Fit control hands it back.
-  const following = useRef(true)
+  const saved = navigation?.viewports.get(drawing.scope)
+  const following = useRef(!saved)
+
+  // Read the transform before React Flow tears down this scope. Fitted scopes
+  // must fit the current host size on return, even if it changed while away.
+  useLayoutEffect(() => {
+    if (!flow || !navigation) return
+    return () => {
+      if (following.current) navigation.viewports.delete(drawing.scope)
+      else navigation.viewports.set(drawing.scope, flow.getViewport())
+    }
+  }, [drawing.scope, flow, navigation])
+
   useEffect(() => {
-    following.current = true
+    following.current = !saved
     const observer = new host.window.ResizeObserver(() => setFit(fitDrawing(drawing, host.container)))
     observer.observe(host.container)
     return () => observer.disconnect()
-  }, [host, drawing])
+  }, [host, drawing, saved])
 
   useEffect(() => {
     if (following.current) void flow?.setViewport(fit)
@@ -142,9 +177,9 @@ function Diagram({ host, drawing }: { host: ViewHost; drawing: Drawing }) {
         position: { x: node.x, y: node.y },
         width: node.width,
         height: node.height,
-        data: { node },
+        data: { node, href: node.composite ? navigation?.linkTo(node.id) : undefined },
       })),
-    [drawing],
+    [drawing, navigation],
   )
   const edges = useMemo(
     () =>
@@ -167,13 +202,13 @@ function Diagram({ host, drawing }: { host: ViewHost; drawing: Drawing }) {
         edges={edges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
-        defaultViewport={fit}
+        defaultViewport={saved ?? fit}
         onInit={setFlow}
         onMoveStart={(event) => {
           // Only a gesture carries an event. The view's own fits do not.
           if (event) following.current = false
         }}
-        minZoom={Math.min(0.1, fit.zoom)}
+        minZoom={Math.min(0.1, fit.zoom, saved?.zoom ?? 1)}
         maxZoom={2}
         nodesDraggable={false}
         nodesConnectable={false}
@@ -221,11 +256,14 @@ function Diagram({ host, drawing }: { host: ViewHost; drawing: Drawing }) {
   )
 }
 
-/** Build the diagram in a host. It shows nothing until its first update. */
-export const mountDiagram: MountView<Drawing> = (host) => {
+/** Supply a link builder when the host navigates scopes of a single snapshot. */
+export function mountDiagram(host: ViewHost, linkTo?: (scope: string) => string): View<Drawing> {
   const root = createRoot(host.container)
+  const navigation = linkTo && { linkTo, viewports: new Map<string, Viewport>() }
   return {
-    update: (drawing) => root.render(<Diagram host={host} drawing={drawing} />),
+    // Each scope initializes React Flow with its own viewport and node geometry.
+    update: (drawing) =>
+      root.render(<Diagram key={drawing.scope} host={host} drawing={drawing} navigation={navigation} />),
     destroy: () => root.unmount(),
   }
 }

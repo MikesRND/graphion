@@ -26,6 +26,32 @@
     0 0 0 3.5px #7f8da0;
 }
 
+/* Only the link needs pointer events in an otherwise read-only diagram. */
+.wb-open {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  border-radius: inherit;
+  color: #245f92;
+}
+
+.wb-open svg {
+  position: absolute;
+  top: 9px;
+  right: var(--block-padding);
+}
+
+.wb-node:has(.wb-open) .wb-title {
+  color: #245f92;
+}
+
+.wb-open:hover,
+.wb-open:focus-visible {
+  background: rgb(36 95 146 / 6%);
+  outline: 2px solid #245f92;
+  outline-offset: 2px;
+}
+
 .wb-title {
   position: absolute;
   left: var(--block-padding);

@@ -8,7 +8,17 @@
     <link rel="icon" href="data:," />
   </head>
   <body>
-    <main id="diagram"></main>
+    <nav aria-label="Block hierarchy" hidden>
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+        <rect x="6.5" y="1" width="5" height="4" rx="1" />
+        <path d="M9 5v4M3.5 13V9h11v4" />
+        <rect x="1" y="13" width="5" height="4" rx="1" />
+        <rect x="12" y="13" width="5" height="4" rx="1" />
+      </svg>
+      <span id="model"></span>
+      <ol></ol>
+    </nav>
+    <main id="diagram" hidden></main>
     <p id="status" role="status">Reading the model…</p>
     <script type="module" src="./src/main.ts"></script>
   </body>

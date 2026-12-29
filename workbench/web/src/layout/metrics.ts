@@ -18,6 +18,8 @@ export const BLOCK = {
   minWidth: 112,
   /** Space between the box edge and its text. */
   padding: 12,
+  /** Leave a gap and a chevron after a composite's title. */
+  chevron: 20,
   /** The title and subtitle lines above the port rows. */
   header: 46,
   /** One row per input and output, paired left and right. */
@@ -40,7 +42,7 @@ function blockNode(block: Scene['blocks'][number], measure: TextMeasure): GraphN
   const width = Math.ceil(
     Math.max(
       BLOCK.minWidth,
-      measure(block.name, FONTS.title) + 2 * BLOCK.padding,
+      measure(block.name, FONTS.title) + 2 * BLOCK.padding + (block.composite ? BLOCK.chevron : 0),
       measure(block.definition, FONTS.subtitle) + 2 * BLOCK.padding,
       widest(block.inputs) + widest(block.outputs) + BLOCK.gutter + 2 * BLOCK.padding,
     ),
