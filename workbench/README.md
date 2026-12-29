@@ -36,9 +36,11 @@ automatically with signal flow from left to right.
 
 - Each block shows its name, its class and its ports in declaration order,
   inputs on the left and outputs on the right. A double outline marks a block
-  that has children.
-- Each wire is one recorded connection. A wire that selects channel rows
-  carries the range, such as `[2:4]`.
+  that has children. A standalone leaf appears as one block labelled `root`
+  with its class and ports.
+- Each wire is one recorded connection. A range such as `[2:4]` selects
+  source rows. An arrow shows placement at the destination, as in
+  `all → [2:4]` or `[0:2] → [2:4]`.
 - Drag the background to pan and scroll to zoom. The lower left buttons zoom
   and fit the whole diagram. Nothing in the diagram can be moved or edited.
 

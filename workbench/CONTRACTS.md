@@ -131,6 +131,10 @@ layout, in layout units with the origin at the top left.
 | `nodes` | The scope's own inputs, its direct children in registration order, then its own outputs |
 | `wires` | The connections the scope owns, in recording order |
 
+When the root has no children, the drawing contains just the root block.
+Its title is the path `root` and its subtitle is the class name. Its ports
+appear on the block in their declared directions.
+
 A node has an `id`, a `kind` of `block`, `input` or `output`, a `title`, a
 `subtitle`, a `composite` flag, a position, a size and its `ports`. A block's
 `id` is its [path](../docs/reference/introspection.md#root-record). Each port
@@ -141,7 +145,14 @@ order.
 A wire has an `id`, a `source` and a `destination` that each name a node and a
 port, the `points` of its route from port to port, the `junctions` where it
 leaves a run shared with another wire of the same port, and a `label` or
-`null`. The label is the wire's channel range with its position and size.
+`null`. The id uses the connection's index in the whole document and stays
+the same across scopes. The scene retains both ends' channel bounds until
+layout measures the label.
+
+A bare range such as `[2:4]` selects rows at the source. A range at the
+destination always follows an arrow, as in `all → [2:4]` for a whole
+source or `[0:2] → [2:4]` for a selection. A connection between whole
+ports has no label.
 
 The diagram draws exactly this geometry. It lets the reader pan, zoom and
 fit, and offers no way to move a block or to add, change or remove a wire.

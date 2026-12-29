@@ -1,6 +1,7 @@
 // The sizing rules of the generic diagram. The layout reserves room with these numbers
 // and the diagram view draws with the same ones, so text fits the boxes it was measured for.
-import type { Scene, SceneEnd } from '../core/scene'
+import type { Scene } from '../core/scene'
+import type { Bounds, Dimension, Endpoint } from '../core/structure'
 import { boundaryId, type GraphNode, type GraphPort, type GraphWire, type LayoutGraph } from './drawing'
 
 const FAMILY = 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif'
@@ -78,15 +79,26 @@ function boundaryNode(scope: string, kind: 'input' | 'output', name: string, mea
   }
 }
 
+function bound(dimension: Dimension): string {
+  if (dimension.kind === 'resolved') return String(dimension.value)
+  return 'name' in dimension ? dimension.name : '?'
+}
+
+function rangeLabel(channels: Bounds): string | null {
+  return channels && `[${bound(channels.start)}:${bound(channels.stop)}]`
+}
+
 /** Give every node and range label of a scene its size. */
 export function sizeScene(scene: Scene, measure: TextMeasure): LayoutGraph {
-  const end = (side: 'input' | 'output', { path, port }: SceneEnd) => ({
+  const end = (side: 'input' | 'output', { path, port }: Endpoint) => ({
     node: path === scene.scope ? boundaryId(scene.scope, side, port) : path,
     port,
   })
   const wires = scene.wires.map((wire): GraphWire => {
-    // One label per wire. A wire with a range on both ends shows them in signal order.
-    const text = [wire.source.range, wire.destination.range].filter((range) => range !== null).join(' → ')
+    // A bare range selects source rows. Always mark placement on a destination.
+    const source = rangeLabel(wire.source.channels)
+    const destination = rangeLabel(wire.destination.channels)
+    const text = destination ? `${source ?? 'all'} → ${destination}` : source
     return {
       id: wire.id,
       source: end('input', wire.source),

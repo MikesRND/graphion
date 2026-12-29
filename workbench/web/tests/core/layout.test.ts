@@ -60,17 +60,30 @@ describe('sizeScene', () => {
     expect(graph.nodes.at(-1)!.ports).toEqual([{ name: 'bands', side: 'in', x: 0, y: BOUNDARY.height / 2 }])
     expect(graph.wires.filter((wire) => wire.source.node === input)).toHaveLength(3)
     expect(graph.wires.filter((wire) => wire.destination.node === output).map((wire) => wire.label?.text)).toEqual([
-      '[0:2]',
-      '[2:4]',
-      '[4:6]',
+      'all → [0:2]',
+      'all → [2:4]',
+      'all → [4:6]',
     ])
   })
 
   test('a wire with a range on both ends shows them in signal order', () => {
-    const scene = projectScope(readStructure(loadFixture('ddc')))
-    scene.wires[0]!.source.range = '[0:1]'
-    scene.wires[0]!.destination.range = '[1:2]'
+    const document = readStructure(loadFixture('ddc'))
+    const resolved = (value: number) => ({ kind: 'resolved', value }) as const
+    const wire = document.description.connections[0]!
+    wire.source.channels = { start: resolved(0), stop: resolved(1) }
+    wire.destination.channels = { start: resolved(1), stop: resolved(2) }
+    const scene = projectScope(document)
     expect(sizeScene(scene, measure).wires[0]!.label?.text).toBe('[0:1] → [1:2]')
+  })
+
+  test('whole ports need no label and unresolved bounds remain visible', () => {
+    const document = readStructure(loadFixture('ddc'))
+    expect(sizeScene(projectScope(document), measure).wires[0]!.label).toBeNull()
+    document.description.connections[0]!.source.channels = {
+      start: { kind: 'invalid', type: 'builtins.object' },
+      stop: { kind: 'symbol', name: 'C' },
+    }
+    expect(sizeScene(projectScope(document), measure).wires[0]!.label?.text).toBe('[?:C]')
   })
 })
 

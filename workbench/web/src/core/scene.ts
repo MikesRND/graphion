@@ -1,13 +1,13 @@
 // Project one scope of a structure document into what a diagram of it shows.
 // A scene holds structure only. Sizes and positions are added by the layout.
-import { StructureError, type Bounds, type Dimension, type StructureDocument } from './structure'
+import { StructureError, type Endpoint, type StructureDocument } from './structure'
 
 /** The path `describe()` gives the block it was called on. */
 export const ROOT = 'root'
 
 export interface SceneBlock {
   path: string
-  /** The child's registration name, as the script wrote it. */
+  /** The child's registration name, or the path "root" for a standalone leaf. */
   name: string
   /** The qualified name of the block's class. */
   definition: string
@@ -18,24 +18,16 @@ export interface SceneBlock {
   outputs: string[]
 }
 
-export interface SceneEnd {
-  /** A block of the scene, or the scope itself for one of its own ports. */
-  path: string
-  port: string
-  /** The selected channel rows as drawn on the wire, such as `[2:4]`, or null for the whole port. */
-  range: string | null
-}
-
 export interface SceneWire {
   /** Stable for the life of the document: the connection's place in its list. */
   id: string
-  source: SceneEnd
-  destination: SceneEnd
+  source: Readonly<Endpoint>
+  destination: Readonly<Endpoint>
 }
 
 export interface Scene {
   scope: string
-  /** The scope's direct children in registration order. */
+  /** The scope's direct children in registration order, or the root itself if it is a leaf. */
   blocks: SceneBlock[]
   /** The scope's own In ports. Inside the scope each one supplies a signal. */
   inputs: string[]
@@ -49,16 +41,6 @@ export interface Scene {
 export function blockName(path: string): string {
   const component = path.slice(path.lastIndexOf('/') + 1)
   return component.replaceAll('~1', '/').replaceAll('~0', '~')
-}
-
-function bound(dimension: Dimension): string {
-  if (dimension.kind === 'resolved') return String(dimension.value)
-  return 'name' in dimension ? dimension.name : '?'
-}
-
-/** Write channel bounds the way a script selects them. */
-export function rangeLabel(channels: Bounds): string | null {
-  return channels && `[${bound(channels.start)}:${bound(channels.stop)}]`
 }
 
 /**
@@ -80,7 +62,9 @@ export function projectScope(document: StructureDocument, scope: string = ROOT):
       .map((declaration) => declaration.name)
 
   const root = find(scope)
-  const blocks = root.children.map((path): SceneBlock => {
+  // A standalone leaf has no interior. Its ports belong on the block itself.
+  const standalone = scope === ROOT && root.children.length === 0
+  const blocks = (standalone ? [scope] : root.children).map((path): SceneBlock => {
     const record = find(path)
     return {
       path,
@@ -91,7 +75,13 @@ export function projectScope(document: StructureDocument, scope: string = ROOT):
       outputs: ports(path, 'Out'),
     }
   })
-  const scene: Scene = { scope, blocks, inputs: ports(scope, 'In'), outputs: ports(scope, 'Out'), wires: [] }
+  const scene: Scene = {
+    scope,
+    blocks,
+    inputs: standalone ? [] : ports(scope, 'In'),
+    outputs: standalone ? [] : ports(scope, 'Out'),
+    wires: [],
+  }
 
   // Seen from inside, the scope's own inputs supply signals and its outputs receive them.
   const supplies = new Map<string, string[]>([[scope, scene.inputs]])
@@ -110,11 +100,7 @@ export function projectScope(document: StructureDocument, scope: string = ROOT):
         )
       }
     }
-    scene.wires.push({
-      id: `wire-${index}`,
-      source: { path: source.path, port: source.port, range: rangeLabel(source.channels) },
-      destination: { path: destination.path, port: destination.port, range: rangeLabel(destination.channels) },
-    })
+    scene.wires.push({ id: `wire-${index}`, source, destination })
   })
   return scene
 }

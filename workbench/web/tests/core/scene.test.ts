@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
-import { blockName, projectScope, rangeLabel, ROOT } from '../../src/core/scene'
+import { blockName, projectScope, ROOT } from '../../src/core/scene'
 import { readStructure, StructureError, type StructureDocument } from '../../src/core/structure'
-import { block, FIXTURES, loadFixture, ownedConnections, portNames, scopes, type FixtureName } from '../fixtures'
+import { block, FIXTURES, loadFixture, portNames, scopes, type FixtureName } from '../fixtures'
 
 const read = (name: FixtureName) => readStructure(loadFixture(name))
 const everyScope = FIXTURES.flatMap((name) => scopes(loadFixture(name)).map((scope) => [name, scope] as const))
@@ -22,17 +22,11 @@ describe('projectScope', () => {
       }
       expect(scene.inputs).toEqual(portNames(raw, scope, 'In'))
       expect(scene.outputs).toEqual(portNames(raw, scope, 'Out'))
-      expect(
-        scene.wires.map(({ source, destination }) => [source.path, source.port, destination.path, destination.port]),
-      ).toEqual(
-        ownedConnections(raw, scope).map(({ source, destination }) => [
-          source.path,
-          source.port,
-          destination.path,
-          destination.port,
-        ]),
+      expect(scene.wires).toEqual(
+        raw.description.connections.flatMap(({ owner, source, destination }, index) =>
+          owner === scope ? [{ id: `wire-${index}`, source, destination }] : [],
+        ),
       )
-      expect(new Set(scene.wires.map((wire) => wire.id)).size).toBe(scene.wires.length)
     },
   )
 
@@ -40,14 +34,16 @@ describe('projectScope', () => {
     expect(projectScope(read('ddc'))).toEqual(projectScope(read('ddc'), ROOT))
   })
 
-  test('the DDC root labels the three selections from dut.bands', () => {
+  test('the DDC root keeps the bounds of the selection feeding scope1', () => {
     const scene = projectScope(read('ddc'))
     const fromBands = scene.wires.filter((wire) => wire.source.path === 'root/dut')
-    expect(fromBands.map((wire) => [wire.source.range, wire.destination.path, wire.destination.range])).toEqual([
-      ['[0:2]', 'root/scope0', null],
-      ['[2:4]', 'root/scope1', null],
-      ['[4:6]', 'root/scope2', null],
-    ])
+    expect(fromBands[1]).toMatchObject({
+      source: {
+        port: 'bands',
+        channels: { start: { kind: 'resolved', value: 2 }, stop: { kind: 'resolved', value: 4 } },
+      },
+      destination: { path: 'root/scope1', channels: null },
+    })
     expect(scene.blocks.find((shown) => shown.path === 'root/dut')).toMatchObject({
       name: 'dut',
       definition: 'MultiChannelDDC',
@@ -67,18 +63,31 @@ describe('projectScope', () => {
       'root/dut/ddc1',
       'root/dut/ddc2',
     ])
-    expect(
-      scene.wires
-        .filter((wire) => wire.destination.path === 'root/dut')
-        .map((wire) => [wire.source.path, wire.source.range, wire.destination.port, wire.destination.range]),
-    ).toEqual([
-      ['root/dut/ddc0', null, 'bands', '[0:2]'],
-      ['root/dut/ddc1', null, 'bands', '[2:4]'],
-      ['root/dut/ddc2', null, 'bands', '[4:6]'],
-    ])
+    expect(scene.wires.find((wire) => wire.source.path === 'root/dut/ddc1')).toMatchObject({
+      source: { port: 'y', channels: null },
+      destination: {
+        path: 'root/dut',
+        port: 'bands',
+        channels: { start: { kind: 'resolved', value: 2 }, stop: { kind: 'resolved', value: 4 } },
+      },
+    })
   })
 
-  test('a block without children gives an empty scene with its own ports', () => {
+  test('a standalone leaf appears once with its own class and ports', () => {
+    const document = read('time-domain')
+    const tone = document.description.blocks.find((record) => record.path === 'root/tone')!
+    document.description.blocks = [{ ...tone, path: ROOT }]
+    document.description.connections = []
+    expect(projectScope(document)).toEqual({
+      scope: ROOT,
+      blocks: [{ path: ROOT, name: ROOT, definition: 'Tone', composite: false, inputs: [], outputs: ['y'] }],
+      inputs: [],
+      outputs: [],
+      wires: [],
+    })
+  })
+
+  test('the interior of a childless block has only its boundary ports', () => {
     const scene = projectScope(read('ddc'), 'root/dut/ddc1/fir')
     expect(scene).toMatchObject({ blocks: [], wires: [], inputs: ['x'], outputs: ['y'] })
   })
@@ -110,12 +119,4 @@ test('blockName undoes the path escaping of a registration name', () => {
   expect(blockName('root/dut/ddc1')).toBe('ddc1')
   expect(blockName('root/a~1b~0c')).toBe('a/b~c')
   expect(blockName('root/x~01')).toBe('x~1')
-})
-
-test('rangeLabel writes bounds as a script selects them', () => {
-  const resolved = (value: number) => ({ kind: 'resolved', value }) as const
-  expect(rangeLabel(null)).toBeNull()
-  expect(rangeLabel({ start: resolved(2), stop: resolved(4) })).toBe('[2:4]')
-  expect(rangeLabel({ start: resolved(0), stop: { kind: 'symbol', name: 'C' } })).toBe('[0:C]')
-  expect(rangeLabel({ start: resolved(0), stop: { kind: 'invalid', type: 'builtins.object' } })).toBe('[0:?]')
 })
