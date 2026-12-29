@@ -66,6 +66,9 @@ The server holds the page and the document in memory from the moment it
 starts. It never reads the model or the disk again, keeps no session and
 accepts no command.
 
+The build directory and its `index.html` must both exist and neither may
+be a symbolic link. The server skips symbolic links elsewhere in the build.
+
 | Request | Answer |
 | --- | --- |
 | `GET /` or a file of the built page | That file |

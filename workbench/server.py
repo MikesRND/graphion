@@ -37,13 +37,16 @@ type Resources = dict[str, tuple[str, bytes]]
 
 def _page_resources(assets: Path) -> Resources:
     """Read the built page into memory, keyed by request path."""
-    if not (assets / "index.html").is_file():
+    index = assets / "index.html"
+    if assets.is_symlink() or index.is_symlink() or not index.is_file():
         raise FileNotFoundError(
-            f"The Workbench page is not built: {assets / 'index.html'} is missing. Run `just workbench-build` first."
+            f"Cannot serve {index}. The build directory and index.html must exist without symbolic links. "
+            "Run `just workbench-build` first."
         )
     resources: Resources = {}
+    # rglob skips linked directories, but is_file alone would follow a linked file.
     for path in sorted(assets.rglob("*")):
-        if path.is_file():
+        if not path.is_symlink() and path.is_file():
             content_type = _CONTENT_TYPES.get(path.suffix, "application/octet-stream")
             resources["/" + path.relative_to(assets).as_posix()] = (content_type, path.read_bytes())
     resources["/"] = resources["/index.html"]

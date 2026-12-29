@@ -161,6 +161,27 @@ def test_unbuilt_page_is_reported_before_listening(model, tmp_path):
         server._bind(model, 0, tmp_path)
 
 
+def test_page_skips_linked_files_and_directories(tmp_path):
+    assets = tmp_path / "dist"
+    assets.mkdir()
+    (assets / "index.html").write_text("<title>Workbench</title>")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "page.js").write_text("outside the page")
+    (assets / "linked.js").symlink_to(outside / "page.js")
+    (assets / "linked").symlink_to(outside, target_is_directory=True)
+    assert set(server._page_resources(assets)) == {"/", "/index.html"}
+
+
+def test_page_requires_an_unlinked_build_directory_and_index(page, tmp_path):
+    directory = tmp_path / "dist"
+    directory.symlink_to(page, target_is_directory=True)
+    (tmp_path / "index.html").symlink_to(page / "index.html")
+    for assets in (directory, tmp_path):
+        with pytest.raises(FileNotFoundError, match="just workbench-build"):
+            server._page_resources(assets)
+
+
 def test_show_requires_setup(page, monkeypatch):
     monkeypatch.setattr(server, "ASSETS", page)
     with pytest.raises(SetupError, match="successful setup"):
