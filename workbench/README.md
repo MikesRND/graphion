@@ -44,9 +44,10 @@ automatically with signal flow from left to right.
 - Each wire is one recorded connection. A range such as `[2:4]` selects
   source rows. An arrow shows placement at the destination, as in
   `all → [2:4]` or `[0:2] → [2:4]`.
-- Drag the background to pan and scroll to zoom. The page remembers each
-  scope's pan and zoom while you explore. The lower left Fit button makes
-  the current scope follow the window size again. The diagram is read-only.
+- Drag anywhere in the diagram to pan and scroll to zoom. The page
+  remembers each scope's pan and zoom while you explore. The lower left
+  Fit button makes the current scope follow the window size again. The
+  diagram is read-only.
 
 In the DDC example, open `dut` to see how three branches fill `bands`.
 Open `ddc1` to see the tuner and filters in the middle branch. The address

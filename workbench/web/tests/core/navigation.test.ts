@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { scopeHref, scopeTrail } from '../../src/core/navigation'
+import { scopeHref, scopeLink, scopeTrail } from '../../src/core/navigation'
 import { blockName } from '../../src/core/scene'
 import { readStructure } from '../../src/core/structure'
 import { block, loadFixture, scopes } from '../fixtures'
@@ -36,4 +36,10 @@ test('a block record alone cannot make a path reachable', () => {
   const model = loadFixture('ddc')
   block(model, 'root').children = []
   expect(scopeTrail(readStructure(model), '#root/dut/ddc1')).toBeNull()
+})
+
+test('a name that is not well-formed Unicode has no link, and every other block has its address', () => {
+  expect(scopeLink('root/lone\ud800')).toBeNull()
+  expect(scopeLink('root/pair\ud83d\ude00')).toBe(scopeHref('root/pair\ud83d\ude00'))
+  for (const path of scopes(raw)) expect(scopeLink(path)).toBe(scopeHref(path))
 })

@@ -1,7 +1,7 @@
 // The page owns the address and the one structure document. Views receive a host
 // and a drawing, so they need no access to this page's globals.
 import './page.css'
-import { scopeHref, scopeTrail } from './core/navigation'
+import { scopeHref, scopeLink, scopeTrail } from './core/navigation'
 import { blockName, projectScope, ROOT } from './core/scene'
 import { readStructure } from './core/structure'
 import type { Drawing } from './layout/drawing'
@@ -54,7 +54,7 @@ async function open(): Promise<void> {
   if (definition) document.title = `${definition} · Graphion Workbench`
   nav.querySelector('#model')!.textContent = definition ?? ROOT
 
-  const diagram = mountDiagram(host, scopeHref)
+  const diagram = mountDiagram(host, scopeLink)
   const measure = textMeasure(host)
   const layout = elkLayered()
   const drawings = new Map<string, Drawing>()
@@ -88,7 +88,8 @@ async function open(): Promise<void> {
     diagram.update(drawing)
   }
 
-  window.addEventListener('hashchange', navigate)
+  // A later scope that cannot open says why in the page, as the first one does.
+  window.addEventListener('hashchange', () => void navigate().catch(report))
   window.addEventListener('resize', revealScope)
   await navigate()
 }

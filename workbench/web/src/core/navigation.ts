@@ -7,6 +7,18 @@ export function scopeHref(path: string): string {
   return '#' + path.split('/').map(encodeURIComponent).join('/')
 }
 
+/**
+ * The link that opens a block, or null when it can have none. A name that is not
+ * well-formed Unicode cannot be written into an address.
+ */
+export function scopeLink(path: string): string | null {
+  try {
+    return scopeHref(path)
+  } catch {
+    return null
+  }
+}
+
 /** Follow recorded children only. A stale link, a leaf or a malformed fragment has no trail. */
 export function scopeTrail(structure: StructureDocument, hash: string): string[] | null {
   if (!hash) return [ROOT]

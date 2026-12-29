@@ -108,11 +108,21 @@ Malformed fragments, unknown paths and links to leaves return to `#root`.
 
 Links percent-encode each [path component](../docs/reference/introspection.md#root-record)
 after Graphion escapes the registration name. Breadcrumbs show the original
-names and link to every ancestor. Composite blocks are links, marked by
-a double outline and a chevron. Leaves and boundary ports have no links.
-Following a link or using browser history changes the diagram without
-fetching another document. A late layout cannot replace a more recent
-choice of scope.
+names and link to every ancestor. A composite block has a double outline
+and carries a link, marked by a chevron, that opens it. Leaves and boundary
+ports have no links. A block whose name is not well-formed Unicode cannot
+be written into an address. It is drawn without a link and its scope
+cannot be opened. Following a link or using browser history changes the
+diagram without fetching another document. A late layout cannot replace a
+more recent choice of scope.
+
+A click, a tap or Enter on a focused link follows it. No navigation needs
+hover, a double click, a secondary button or a keyboard. How much of a
+block its link covers may change and is not part of this contract. The
+link ignores the second click of a double click, so a double click or a
+double tap opens one level. A drag or a pinch that starts on a link pans
+or zooms the diagram and opens nothing. Keyboard focus on a link pans its
+block into view when any of it is hidden.
 
 Each scope shows its direct children and the connections it owns. Its own
 inputs supply signals on the left and its outputs receive signals on the
@@ -153,9 +163,10 @@ type MountView<Data> = (host: ViewHost) => View<Data>
 
 The diagram view is a `MountView<Drawing>`. The page supplies an optional
 second argument to `mountDiagram(host, linkTo)` to turn composite paths
-into links for a single snapshot. A host that omits `linkTo` gets a standalone
-diagram without navigation. A drawing is one scope after layout, in layout
-units with the origin at the top left.
+into links for a single snapshot. `linkTo` answers `null` for a path that
+has no address, and that block gets no link. A host that omits `linkTo`
+gets a standalone diagram without navigation. A drawing is one scope after
+layout, in layout units with the origin at the top left.
 
 | Field | Meaning |
 | --- | --- |
@@ -196,4 +207,6 @@ drawing beyond 100%. Each scope starts fitted. Resizing keeps it fitted
 until the reader pans or zooms. Fit resumes that behaviour for this scope.
 With navigation enabled the view remembers each scope's manual pan and zoom
 until the view is destroyed. Returning to a fitted scope fits it to the
-current container size. Reloading keeps the path and starts fitted.
+current container size. Returning to a remembered view that would show
+none of the scope's nodes fits the scope instead. Reloading keeps the path
+and starts fitted.
