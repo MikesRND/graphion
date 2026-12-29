@@ -15,8 +15,9 @@ Run the [examples](examples/README.md) for live or saved spectra, time traces an
 with shared example block and plotting libraries. The development environment
 includes Matplotlib for plotting.
 
-The repository-local [Workbench exporter](workbench/README.md) writes JSON
-structure documents for configured models without running a frame.
+The repository-local [Workbench](workbench/README.md) shows the structure of a
+configured model in the browser and writes it as a JSON structure document,
+without running a frame.
 
 Supported in this release:
 
@@ -88,6 +89,9 @@ types, tests, and documentation.
 | `uv run --locked just docs` | Check documentation links, anchors, and Python examples. |
 | `uv run --locked just build` | Build the wheel and source distribution. |
 | `uv run --locked just commits origin/main` | Check Conventional Commit subjects since the base ref. |
+| `uv run --locked just workbench-sync` | Install the [Workbench](workbench/README.md) page's locked Node packages. |
+| `uv run --locked just workbench-build` | Build the page that `python -m workbench` serves. |
+| `uv run --locked just workbench-check` | Check the Workbench page under Node and in Chrome. |
 | `uv run --locked just pr-title "feat: add x"` | Check a pull request title against the same rule. |
 | `uv run --locked just ci` | Run the development gate and build distributions. |
 
@@ -98,3 +102,4 @@ GitHub Actions runs the same checks and distribution build on Ubuntu with
 Python 3.12. Pull requests also check Conventional Commit subjects against
 the base branch, and check the pull request title, which becomes the commit
 subject on a squash merge. Plotting tests use Matplotlib's headless Agg backend.
+A second job runs `just workbench-check` with Node 22 and the runner's Chrome.

@@ -1,0 +1,205 @@
+import { describe, expect, test } from 'vitest'
+import { projectScope } from '../../src/core/scene'
+import { readStructure } from '../../src/core/structure'
+import { boundaryId, type Drawing, type DrawnNode, type Point } from '../../src/layout/drawing'
+import { elkLayered } from '../../src/layout/elk'
+import { BLOCK, BOUNDARY, FONTS, LABEL, sizeScene, type TextMeasure } from '../../src/layout/metrics'
+import { FIXTURES, loadFixture, scopes, type FixtureName } from '../fixtures'
+
+// Node has no fonts. A fixed advance per character is enough to exercise the rules.
+const measure: TextMeasure = (text, font) => text.length * (font === FONTS.title ? 8 : 7)
+const sized = (name: FixtureName, scope?: string) =>
+  sizeScene(projectScope(readStructure(loadFixture(name)), scope), measure)
+const layout = elkLayered()
+const everyScope = FIXTURES.flatMap((name) => scopes(loadFixture(name)).map((scope) => [name, scope] as const))
+
+describe('sizeScene', () => {
+  test('a block is wide enough for its names and tall enough for its ports', () => {
+    const check = sized('ddc').nodes.find((node) => node.id === 'root/check')!
+    expect(check).toMatchObject({ kind: 'block', title: 'check', subtitle: 'PeakCheck', composite: false })
+    // psd0 and offset_hz share the first row, with the gutter between them.
+    expect(check.width).toBe(4 * 7 + 9 * 7 + BLOCK.gutter + 2 * BLOCK.padding)
+    expect(check.height).toBe(BLOCK.header + 3 * BLOCK.row + BLOCK.footer)
+    expect(check.ports).toEqual([
+      { name: 'psd0', side: 'in', x: 0, y: BLOCK.header + 0.5 * BLOCK.row },
+      { name: 'psd1', side: 'in', x: 0, y: BLOCK.header + 1.5 * BLOCK.row },
+      { name: 'psd2', side: 'in', x: 0, y: BLOCK.header + 2.5 * BLOCK.row },
+      { name: 'offset_hz', side: 'out', x: check.width, y: BLOCK.header + 0.5 * BLOCK.row },
+    ])
+  })
+
+  test('a long definition name widens its block and a short block keeps the minimum width', () => {
+    const { nodes } = sized('ber-bpsk-viewer')
+    const viewer = nodes.find((node) => node.id === 'root/viewer')!
+    expect(viewer.width).toBe('ConstellationViewer'.length * 7 + 2 * BLOCK.padding)
+    expect(nodes.find((node) => node.id === 'root/chan')!.width).toBe(BLOCK.minWidth)
+  })
+
+  test('a wire with a channel range gets one label sized for its text', () => {
+    const labels = sized('ddc').wires.flatMap((wire) => (wire.label ? [wire.label] : []))
+    expect(labels).toEqual(
+      ['[0:2]', '[2:4]', '[4:6]'].map((text) => ({ text, width: 5 * 7 + 2 * LABEL.padding, height: LABEL.height })),
+    )
+  })
+
+  test("the scope's own ports become nodes that face the blocks inside", () => {
+    const graph = sized('ddc', 'root/dut')
+    const input = boundaryId('root/dut', 'input', 'x')
+    const output = boundaryId('root/dut', 'output', 'bands')
+    expect(graph.nodes.map((node) => node.id)).toEqual([
+      input,
+      'root/dut/ddc0',
+      'root/dut/ddc1',
+      'root/dut/ddc2',
+      output,
+    ])
+    expect(graph.nodes[0]).toMatchObject({ kind: 'input', title: 'x', height: BOUNDARY.height })
+    expect(graph.nodes[0]!.ports).toEqual([
+      { name: 'x', side: 'out', x: graph.nodes[0]!.width, y: BOUNDARY.height / 2 },
+    ])
+    expect(graph.nodes.at(-1)!.ports).toEqual([{ name: 'bands', side: 'in', x: 0, y: BOUNDARY.height / 2 }])
+    expect(graph.wires.filter((wire) => wire.source.node === input)).toHaveLength(3)
+    expect(graph.wires.filter((wire) => wire.destination.node === output).map((wire) => wire.label?.text)).toEqual([
+      'all → [0:2]',
+      'all → [2:4]',
+      'all → [4:6]',
+    ])
+  })
+
+  test('a wire with a range on both ends shows them in signal order', () => {
+    const document = readStructure(loadFixture('ddc'))
+    const resolved = (value: number) => ({ kind: 'resolved', value }) as const
+    const wire = document.description.connections[0]!
+    wire.source.channels = { start: resolved(0), stop: resolved(1) }
+    wire.destination.channels = { start: resolved(1), stop: resolved(2) }
+    const scene = projectScope(document)
+    expect(sizeScene(scene, measure).wires[0]!.label?.text).toBe('[0:1] → [1:2]')
+  })
+
+  test('whole ports need no label and unresolved bounds remain visible', () => {
+    const document = readStructure(loadFixture('ddc'))
+    expect(sizeScene(projectScope(document), measure).wires[0]!.label).toBeNull()
+    document.description.connections[0]!.source.channels = {
+      start: { kind: 'invalid', type: 'builtins.object' },
+      stop: { kind: 'symbol', name: 'C' },
+    }
+    expect(sizeScene(projectScope(document), measure).wires[0]!.label?.text).toBe('[?:C]')
+  })
+})
+
+const inside = (point: Point, node: DrawnNode, margin: number) =>
+  point.x > node.x + margin &&
+  point.x < node.x + node.width - margin &&
+  point.y > node.y + margin &&
+  point.y < node.y + node.height - margin
+
+/** Points every two units along a route of straight runs. */
+function walk(points: Point[]): Point[] {
+  const samples: Point[] = []
+  points.slice(1).forEach((to, index) => {
+    const from = points[index]!
+    const steps = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / 2))
+    for (let step = 0; step <= steps; step++) {
+      samples.push({ x: from.x + ((to.x - from.x) * step) / steps, y: from.y + ((to.y - from.y) * step) / steps })
+    }
+  })
+  return samples
+}
+
+function portPoint(drawing: Drawing, end: { node: string; port: string }): Point {
+  const node = drawing.nodes.find((candidate) => candidate.id === end.node)!
+  const port = node.ports.find((candidate) => candidate.name === end.port)!
+  return { x: node.x + port.x, y: node.y + port.y }
+}
+
+describe('elkLayered', () => {
+  test.each(everyScope)(
+    '%s %s is laid out without overlaps, with every wire on its ports and clear of blocks',
+    async (name, scope) => {
+      const graph = sized(name, scope)
+      const drawing = await layout(graph)
+
+      expect(drawing.nodes.map(({ x: _x, y: _y, ...node }) => node)).toEqual(graph.nodes)
+      expect(drawing.wires.map((wire) => wire.id)).toEqual(graph.wires.map((wire) => wire.id))
+      for (const node of drawing.nodes) {
+        expect(node.x).toBeGreaterThanOrEqual(0)
+        expect(node.y).toBeGreaterThanOrEqual(0)
+        expect(node.x + node.width).toBeLessThanOrEqual(drawing.width)
+        expect(node.y + node.height).toBeLessThanOrEqual(drawing.height)
+      }
+      drawing.nodes.forEach((a, index) => {
+        for (const b of drawing.nodes.slice(index + 1)) {
+          const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y
+          expect(apart, `${a.id} overlaps ${b.id}`).toBe(true)
+        }
+      })
+      for (const wire of drawing.wires) {
+        expect(wire.points[0]).toEqual(portPoint(drawing, wire.source))
+        expect(wire.points.at(-1)).toEqual(portPoint(drawing, wire.destination))
+        wire.points.slice(1).forEach((to, index) => {
+          const from = wire.points[index]!
+          expect(from.x === to.x || from.y === to.y, `${wire.id} has a slanted run`).toBe(true)
+        })
+        const samples = walk(wire.points)
+        for (const node of drawing.nodes) {
+          expect(
+            samples.some((point) => inside(point, node, 1)),
+            `${wire.id} crosses ${node.id}`,
+          ).toBe(false)
+        }
+        for (const junction of wire.junctions) {
+          expect(samples.some((point) => Math.hypot(point.x - junction.x, point.y - junction.y) <= 1)).toBe(true)
+        }
+        if (wire.label) {
+          const center = { x: wire.label.x + wire.label.width / 2, y: wire.label.y + wire.label.height / 2 }
+          const distance = (points: Point[]) =>
+            Math.min(...walk(points).map((point) => Math.hypot(point.x - center.x, point.y - center.y)))
+          // The label sits on its own wire, and no other wire runs under it.
+          expect(distance(wire.points)).toBeLessThanOrEqual(1.5)
+          for (const other of drawing.wires) {
+            if (other !== wire)
+              expect(distance(other.points), `${other.id} runs under the label of ${wire.id}`).toBeGreaterThan(
+                LABEL.height / 2,
+              )
+          }
+          for (const node of drawing.nodes) expect(inside(center, node, 0)).toBe(false)
+        }
+      }
+    },
+  )
+
+  test('blocks keep the order the script registered them in', async () => {
+    const drawing = await layout(sized('ddc'))
+    const at = (path: string) => drawing.nodes.find((node) => node.id === path)!
+    // Signal flow runs left to right.
+    expect(at('root/stim').x).toBeLessThan(at('root/dut').x)
+    expect(at('root/dut').x).toBeLessThan(at('root/scope1').x)
+    expect(at('root/scope1').x).toBeLessThan(at('root/check').x)
+    // Parallel branches stack in registration order.
+    expect(at('root/scope0').y).toBeLessThan(at('root/scope1').y)
+    expect(at('root/scope1').y).toBeLessThan(at('root/scope2').y)
+  })
+
+  test("a scope's inputs enter on the left and its outputs leave on the right", async () => {
+    const drawing = await layout(sized('ddc', 'root/dut'))
+    const blocks = drawing.nodes.filter((node) => node.kind === 'block')
+    const input = drawing.nodes.find((node) => node.kind === 'input')!
+    const output = drawing.nodes.find((node) => node.kind === 'output')!
+    for (const node of blocks) {
+      expect(input.x + input.width).toBeLessThan(node.x)
+      expect(output.x).toBeGreaterThan(node.x + node.width)
+    }
+  })
+
+  test('the same graph always gives the same drawing, as plain data', async () => {
+    const graph = sized('ber-qpsk-viewer')
+    const drawing = await layout(graph)
+    expect(await elkLayered()(structuredClone(graph))).toEqual(drawing)
+    expect(JSON.parse(JSON.stringify(drawing))).toEqual(drawing)
+  })
+
+  test('a scope with nothing to show gives an empty drawing', async () => {
+    const drawing = await layout({ scope: 'root', nodes: [], wires: [] })
+    expect(drawing).toMatchObject({ scope: 'root', nodes: [], wires: [] })
+  })
+})

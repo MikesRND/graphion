@@ -61,3 +61,41 @@ jobs:
 
       - name: Build distributions
         run: uv run --locked just build
+
+  workbench:
+    name: Workbench checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MPLBACKEND: Agg
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version: "0.10.9"
+          enable-cache: true
+
+      - name: Install Python from .python-version
+        run: uv python install
+
+      - name: Install project and development dependencies
+        run: uv sync --locked
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: workbench/web/.node-version
+          cache: npm
+          cache-dependency-path: workbench/web/package-lock.json
+
+      - name: Install Workbench page dependencies
+        run: uv run --locked just workbench-sync
+
+      # The browser checks drive the runner image's own Google Chrome.
+      - name: Check the Workbench page
+        run: uv run --locked just workbench-check

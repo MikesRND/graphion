@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    // Keep strict checks on our code. ELK indexes optional children (TS2536) and
+    // names Worker in the DOM-free core (TS2304). React Flow's node declarations
+    // fail their own generic constraints with exactOptionalPropertyTypes (TS2344).
+    "skipLibCheck": true,
+    "noEmit": true
+  }
+}

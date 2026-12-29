@@ -18,6 +18,13 @@ with each block's `controls` mapping emptied. Control declarations and their
 defaults remain, as do Params, connection records and `unresolved` facts.
 Changing a current Control value leaves the document unchanged.
 
+Each connection endpoint must have a `channels` field. Only an explicit
+`null` means the whole port. After setup, a range has resolved `start`
+and `stop` records with `0 <= start < stop`. The page requires both
+values to be safe integers so it can display the exact row numbers.
+The page identifies the connection and endpoint if the field is missing
+or malformed. Declared shapes can still contain expressions over `C` and `N`.
+
 ### Sources
 
 `sources.origin` is `graphion.resolve_sources`. Every In and Out has a
@@ -53,3 +60,113 @@ has no stream rate.
 
 If `stream_ctx` rejects a declared stream, export fails with a `SetupError`
 that identifies the block path and port and includes the original reason.
+
+## Launch
+
+**Provisional.** `workbench.show(root)` takes one
+[structure document](#structure-document) from a configured model, serves it
+with the built page and blocks until interrupted. `python -m workbench NAME`
+does the same for a configured example. Both raise or report an error before
+listening if setup has not completed or the page has not been built.
+
+The server holds the page and the document in memory from the moment it
+starts. It never reads the model or the disk again, keeps no session and
+accepts no command.
+
+The build directory and its `index.html` must both exist and neither may
+be a symbolic link. If the page is missing, the launcher prints the setup
+and build commands. If either path is a symbolic link, it identifies that
+path instead. The server skips symbolic links elsewhere in the build.
+
+| Request | Answer |
+| --- | --- |
+| `GET /` or a file of the built page | That file |
+| `GET /structure.json` | The document taken at launch |
+| `GET` of any other path | 404 |
+| `GET` with a `Host` that is not `127.0.0.1` or `localhost` | 403 |
+| `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` or `OPTIONS` | 405 |
+| Any other method | 501 |
+
+- **Loopback only.** The server binds `127.0.0.1`, on a free port unless one
+  is given. The `Host` rule keeps a page from another site from reading the
+  document through a name that it points at this address.
+- **Paths are names, not files.** A request is matched against the list of
+  page files read at start. No request path is joined to a directory.
+- **The page loads only its own files.** Responses carry a content security
+  policy that allows scripts, styles and requests from the same origin only.
+
+The page refuses a document whose `description.schema_version` is not `3` and
+shows the reason instead of a diagram.
+
+## View host
+
+**Provisional.** A view is built from a host and draws plain data.
+
+```ts
+interface ViewHost {
+  window: Window & typeof globalThis
+  container: HTMLElement
+}
+interface View<Data> {
+  update(data: Data): void
+  destroy(): void
+}
+type MountView<Data> = (host: ViewHost) => View<Data>
+```
+
+- **The host is the window that shows the view and the element it draws
+  into.** A view takes its document, animation frames, resize observer and
+  styles from the host and never from page globals.
+- **The window that shows a view loads the view's code.** React Flow binds to
+  the window that loaded it. In the page that window is the page itself. The
+  browser checks load the view inside a frame and build it there.
+- **Data crosses as plain values.** `update` receives data that survives a
+  JSON round trip. The view never changes it and draws the same from a copy,
+  so the sender may later be in another window. The checks deliver copies.
+- **A view moves by being rebuilt.** `destroy` removes everything the view
+  added to its container. Mounting again in another host and sending the same
+  data gives the same picture. Pan and zoom are not part of the data and
+  start over.
+
+### Drawing
+
+The diagram view is a `MountView<Drawing>`. A drawing is one scope after
+layout, in layout units with the origin at the top left.
+
+| Field | Meaning |
+| --- | --- |
+| `scope` | Path of the block whose inside is drawn |
+| `width`, `height` | Extent of the drawing |
+| `nodes` | The scope's own inputs, its direct children in registration order, then its own outputs |
+| `wires` | The connections the scope owns, in recording order |
+
+When the root has no children, the drawing contains just the root block.
+Its title is the path `root` and its subtitle is the class name. Its ports
+appear on the block in their declared directions.
+
+A node has an `id`, a `kind` of `block`, `input` or `output`, a `title`, a
+`subtitle`, a `composite` flag, a position, a size and its `ports`. A block's
+`id` is its [path](../docs/reference/introspection.md#root-record). Each port
+has a `name`, a `side` of `in` or `out` and the point where wires attach,
+relative to the node. Ports are listed inputs first, each side in declaration
+order.
+
+A wire has an `id`, a `source` and a `destination` that each name a node and a
+port, the `points` of its route from port to port, the `junctions` where it
+leaves a run shared with another wire of the same port, and a `label` or
+`null`. The wire id uses the connection's zero-based index in the full
+document and stays the same across scopes. The scene retains both ends'
+channel bounds until layout measures the label. A drawn label carries its
+text, position and size.
+
+A bare range such as `[2:4]` selects rows at the source. A range at the
+destination always follows an arrow, as in `all → [2:4]` for a whole
+source or `[0:2] → [2:4]` for a selection. A connection between whole
+ports has no label.
+
+The diagram draws exactly this geometry. It lets the reader pan, zoom and
+fit, and offers no way to move a block or to add, change or remove a wire.
+Fit shows the full drawing, including routes and labels, clear of the
+controls. It can shrink below 10% when necessary and never enlarges the
+drawing beyond 100%. A new drawing starts fitted. Resizing keeps it fitted
+until the reader pans or zooms. Fit resumes that behaviour.
