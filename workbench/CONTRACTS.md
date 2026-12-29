@@ -145,9 +145,10 @@ order.
 A wire has an `id`, a `source` and a `destination` that each name a node and a
 port, the `points` of its route from port to port, the `junctions` where it
 leaves a run shared with another wire of the same port, and a `label` or
-`null`. The id uses the connection's index in the whole document and stays
-the same across scopes. The scene retains both ends' channel bounds until
-layout measures the label.
+`null`. The wire id uses the connection's zero-based index in the full
+document and stays the same across scopes. The scene retains both ends'
+channel bounds until layout measures the label. A drawn label carries its
+text, position and size.
 
 A bare range such as `[2:4]` selects rows at the source. A range at the
 destination always follows an arrow, as in `all → [2:4]` for a whole
@@ -156,4 +157,3 @@ ports has no label.
 
 The diagram draws exactly this geometry. It lets the reader pan, zoom and
 fit, and offers no way to move a block or to add, change or remove a wire.
-
