@@ -69,7 +69,7 @@ addopts = ["--import-mode=importlib"]
 pythonpath = ["."]
 
 [tool.pyrefly]
-project-includes = ["src", "tests", "examples", "docs/check.py"]
+project-includes = ["src", "tests", "examples", "workbench", "docs/check.py"]
 search-path = ["src", "."]
 python-version = "3.12"
 
