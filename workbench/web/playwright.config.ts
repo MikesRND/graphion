@@ -1,7 +1,7 @@
 import { defineConfig } from '@playwright/test'
+import { portName, TOPOLOGIES } from './tests/browser/launchers'
 
-// Both servers take a free port and announce it. Playwright reads each port from the
-// output and passes it to the checks in the environment.
+// Each server takes a free port and announces it on stdout.
 export default defineConfig({
   testDir: 'tests/browser',
   outputDir: 'tests/browser/results',
@@ -9,7 +9,7 @@ export default defineConfig({
   fullyParallel: true,
   reporter: 'list',
   use: {
-    // The installed Chrome, as the spikes used. No browser download is needed.
+    // Use the installed Chrome without downloading a browser.
     channel: 'chrome',
     viewport: { width: 1280, height: 800 },
   },
@@ -22,13 +22,12 @@ export default defineConfig({
       wait: { stdout: /http:\/\/127\.0\.0\.1:(?<harness_port>\d+)\// },
       reuseExistingServer: false,
     },
-    {
-      // The real launcher with the built page, for the checks of what a user opens.
-      name: 'Workbench',
-      command: 'uv run --locked python -m workbench time-domain --no-browser',
+    ...TOPOLOGIES.map((name) => ({
+      name: `Workbench ${name}`,
+      command: `uv run --locked python -m workbench ${name} --no-browser`,
       cwd: '../..',
-      wait: { stdout: /Workbench is at http:\/\/127\.0\.0\.1:(?<workbench_port>\d+)\// },
+      wait: { stdout: new RegExp(String.raw`Workbench is at http://127\.0\.0\.1:(?<${portName(name)}>\d+)/`) },
       reuseExistingServer: false,
-    },
+    })),
   ],
 })

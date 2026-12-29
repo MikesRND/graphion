@@ -1,11 +1,9 @@
-// The diagram view, built inside a frame from plain data. Every expectation is read
-// from the exported document and compared with what Chrome actually drew.
+// Compare Chrome's geometry with the exported document in both the frame and the launched page.
 import { expect, test, type Frame, type Page } from '@playwright/test'
 import { block, loadFixture, ownedConnections, portNames, type FixtureName, type RawStructure } from '../fixtures'
+import { TOPOLOGIES, workbenchUrl } from './launchers'
 
 const HARNESS = `http://127.0.0.1:${process.env.HARNESS_PORT}/tests/browser/harness.html`
-// One of each topology. The two BER pairs differ only in modulation.
-const TOPOLOGIES: FixtureName[] = ['time-domain', 'ddc', 'ber-bpsk', 'ber-qpsk-viewer']
 
 interface Box {
   x: number
@@ -104,10 +102,10 @@ async function settled(page: Page, structure: RawStructure, scope = 'root'): Pro
   return drawn
 }
 
-async function open(page: Page, name: FixtureName): Promise<RawStructure> {
+async function open(page: Page, name: FixtureName, scope = 'root'): Promise<RawStructure> {
   const structure = loadFixture(name)
   await page.goto(HARNESS)
-  await page.evaluate((document) => window.harness.open(document), structure)
+  await page.evaluate(({ structure, scope }) => window.harness.open(structure, scope), { structure, scope })
   return structure
 }
 
@@ -173,8 +171,14 @@ test.afterEach(() => {
 })
 
 for (const name of TOPOLOGIES) {
-  test(`${name}: every block and wire of the root scope is drawn, on its ports and in the clear`, async ({ page }) => {
+  test(`${name}: the frame draws every block and wire on its ports and in the clear`, async ({ page }) => {
     const structure = await open(page, name)
+    expectRootDrawn(await settled(page, structure), structure)
+  })
+
+  test(`${name}: the launcher draws every block and wire on its ports and in the clear`, async ({ page }) => {
+    const structure = loadFixture(name)
+    await page.goto(workbenchUrl(name))
     expectRootDrawn(await settled(page, structure), structure)
   })
 }
@@ -195,6 +199,17 @@ test('the DDC shows each channel range on the wire that carries it', async ({ pa
     )
     expect(offset).toBeLessThan(2)
   }
+})
+
+test('inside dut the labels show where each whole source goes on bands', async ({ page }) => {
+  const structure = await open(page, 'ddc', 'root/dut')
+  const drawn = await settled(page, structure, 'root/dut')
+  const carried = Object.fromEntries(drawn.wires.map((wire) => [wire.id, wire]))
+  expect(drawn.labels.map(({ wire, text }) => [carried[wire]!.source[0], text])).toEqual([
+    ['root/dut/ddc0', 'all → [0:2]'],
+    ['root/dut/ddc1', 'all → [2:4]'],
+    ['root/dut/ddc2', 'all → [4:6]'],
+  ])
 })
 
 test('the view fits again when its frame is resized', async ({ page }) => {

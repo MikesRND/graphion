@@ -1,8 +1,9 @@
 // The page a user opens: the production build, served by `python -m workbench`.
 import { expect, test } from '@playwright/test'
 import { block, loadFixture, ownedConnections } from '../fixtures'
+import { workbenchUrl } from './launchers'
 
-const WORKBENCH = `http://127.0.0.1:${process.env.WORKBENCH_PORT}/`
+const WORKBENCH = workbenchUrl('time-domain')
 
 test('the launcher serves a page that draws the model under its own content policy', async ({ page }) => {
   const problems: string[] = []
@@ -20,6 +21,19 @@ test('the launcher serves a page that draws the model under its own content poli
   await expect(page.getByRole('status')).toBeHidden()
   await expect(page.locator('[data-node="root/filter"]')).toBeInViewport({ ratio: 1 })
   expect(problems).toEqual([])
+})
+
+test('a standalone leaf shows its class and ports on a single block', async ({ page }) => {
+  const structure = loadFixture('time-domain')
+  structure.description.blocks = [{ ...block(structure, 'root/tone'), path: 'root' }]
+  structure.description.connections = []
+  await page.route('**/structure.json', (route) => route.fulfill({ json: structure }))
+  await page.goto(WORKBENCH)
+  await expect(page.locator('[data-node]')).toHaveCount(1)
+  const leaf = page.locator('[data-node="root"][data-kind="block"]')
+  await expect(leaf.locator('.wb-subtitle')).toHaveText('Tone')
+  await expect(leaf.locator('[data-port="y"]')).toBeVisible()
+  await expect(page.locator('path[data-wire]')).toHaveCount(0)
 })
 
 test('the page refuses a description schema it does not know and says so', async ({ page }) => {
