@@ -38,10 +38,15 @@ type Resources = dict[str, tuple[str, bytes]]
 def _page_resources(assets: Path) -> Resources:
     """Read the built page into memory, keyed by request path."""
     index = assets / "index.html"
-    if assets.is_symlink() or index.is_symlink() or not index.is_file():
+    for path in (assets, index):
+        if path.is_symlink():
+            raise FileNotFoundError(
+                f"Cannot serve the Workbench because {path} is a symbolic link. Replace the link before rebuilding."
+            )
+    if not index.is_file():
         raise FileNotFoundError(
-            f"Cannot serve {index}. The build directory and index.html must exist without symbolic links. "
-            "Run `just workbench-build` first."
+            f"Cannot find the built Workbench page at {index}. "
+            "Run `uv run --locked just workbench-sync` once, then `uv run --locked just workbench-build`."
         )
     resources: Resources = {}
     # rglob skips linked directories, but is_file alone would follow a linked file.

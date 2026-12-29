@@ -67,7 +67,9 @@ starts. It never reads the model or the disk again, keeps no session and
 accepts no command.
 
 The build directory and its `index.html` must both exist and neither may
-be a symbolic link. The server skips symbolic links elsewhere in the build.
+be a symbolic link. If the page is missing, the launcher prints the setup
+and build commands. If either path is a symbolic link, it identifies that
+path instead. The server skips symbolic links elsewhere in the build.
 
 | Request | Answer |
 | --- | --- |

@@ -173,13 +173,19 @@ def test_page_skips_linked_files_and_directories(tmp_path):
     assert set(server._page_resources(assets)) == {"/", "/index.html"}
 
 
-def test_page_requires_an_unlinked_build_directory_and_index(page, tmp_path):
-    directory = tmp_path / "dist"
-    directory.symlink_to(page, target_is_directory=True)
-    (tmp_path / "index.html").symlink_to(page / "index.html")
-    for assets in (directory, tmp_path):
-        with pytest.raises(FileNotFoundError, match="just workbench-build"):
-            server._page_resources(assets)
+@pytest.mark.parametrize("linked", ["directory", "index", "dangling index"])
+def test_page_identifies_the_symbolic_link(page, tmp_path, linked):
+    assets = tmp_path / "dist"
+    if linked == "directory":
+        link = assets
+        link.symlink_to(page, target_is_directory=True)
+    else:
+        assets.mkdir()
+        link = assets / "index.html"
+        link.symlink_to(page / "index.html" if linked == "index" else tmp_path / "missing")
+    with pytest.raises(FileNotFoundError, match="symbolic link") as error:
+        server._page_resources(assets)
+    assert f"{link} is a symbolic link" in str(error.value)
 
 
 def test_show_requires_setup(page, monkeypatch):
@@ -262,4 +268,8 @@ def test_launcher_reports_an_unbuilt_page(monkeypatch, tmp_path, capsys):
     with pytest.raises(SystemExit) as exit_info:
         main(["ddc", "--no-browser"])
     assert exit_info.value.code == 2
-    assert "just workbench-build" in capsys.readouterr().err
+    message = capsys.readouterr().err
+    assert "Cannot find the built Workbench page" in message
+    assert "uv run --locked just workbench-sync" in message
+    assert "uv run --locked just workbench-build" in message
+    assert "symbolic link" not in message
