@@ -12,9 +12,12 @@ Run from the repository root with uv installed.
 - `uv run --locked just fix` applies safe Ruff fixes and formats Python.
 - `uv run --locked just test tests/test_declarations.py` runs a focused test file.
 - `uv run --locked just ci` also builds the wheel and source distribution.
+- `uv run --locked just workbench-check` checks the Workbench page. Run
+  `uv run --locked just workbench-sync` once first. It needs Node 22 and Chrome.
 
-Run `uv run --locked just check` before finishing a change. If it fails, fix
-the cause or report the failure.
+Run `uv run --locked just check` before finishing a change, and
+`uv run --locked just workbench-check` as well after a change under
+`workbench/`. If either fails, fix the cause or report the failure.
 
 ## Repository map
 
@@ -22,6 +25,9 @@ the cause or report the failure.
   storage. `src/graphion/dsp/` contains DSP blocks and helpers.
 - `examples/` contains runnable compositions. `tests/` covers runtime contracts
   and the positive and negative typing surfaces.
+- `workbench/` is a repository-local tool outside the package. Its Python
+  exports and serves a model's structure, and `workbench/web/` holds the
+  TypeScript page. Update its [contracts](workbench/CONTRACTS.md) with its behaviour.
 - Update the normative [programming reference](docs/reference/index.md)
   with API changes. See the [charter](docs/CHARTER.md) and
   [design](docs/DESIGN.md) for project principles and architecture.

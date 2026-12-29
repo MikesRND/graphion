@@ -1,27 +1,76 @@
-# Workbench structure export
+# Workbench
 
-The Workbench exports the structure of a configured Graphion model without
-running a frame. It lives in this checkout and uses the repository's Python
-development environment.
+The Workbench shows the structure of a configured Graphion model in a browser
+tab and exports it as JSON. It reads the model after setup and never runs a
+frame. It lives in this checkout and uses the repository's Python development
+environment. The page also needs Node 22 to build.
+
+## Open an example
+
+Run from the repository root with [uv](../README.md#development). Build the
+page once, and again after changing anything under `workbench/web`.
+
+```sh
+uv run --locked just workbench-sync
+uv run --locked just workbench-build
+```
+
+Then name a configured example.
+
+```sh
+uv run --locked python -m workbench ddc
+```
+
+| Name | Configured model |
+| --- | --- |
+| `time-domain` | [Time domain](../examples/time_domain.py), one channel, 256 samples at 1,024 Hz |
+| `ddc` | [DDC testbench](../examples/ddc/README.md), two input channels, 4,096 samples at 1.024 MHz |
+| `ber-bpsk`, `ber-qpsk` | [BER testbenches](../examples/ber/README.md) with the constellation viewer disabled |
+| `ber-bpsk-viewer`, `ber-qpsk-viewer` | The same testbenches with the [constellation viewer](../examples/ber/README.md#live-constellations) enabled |
+
+Both BER pairs use the live example's default 10 dB Es/N0 and 4,096-bit frames.
+
+The command prints a loopback address, opens it in the default browser and
+serves until Ctrl+C. The tab shows the model's top level, laid out
+automatically with signal flow from left to right.
+
+- Each block shows its name, its class and its ports in declaration order,
+  inputs on the left and outputs on the right. A double outline marks a block
+  that has children.
+- Each wire is one recorded connection. A wire that selects channel rows
+  carries the range, such as `[2:4]`.
+- Drag the background to pan and scroll to zoom. The lower left buttons zoom
+  and fit the whole diagram. Nothing in the diagram can be moved or edited.
+
+Pass `--port PORT` for a fixed port and `--no-browser` to open the address
+yourself, for example through a forwarded port.
+
+## Open your own model
+
+Call `show` after setup, from a script run at the repository root.
+
+```python
+from examples.ddc.ddc_tb import ADC_RATE, Testbench
+from graphion import Ctx
+from workbench import show
+
+model = Testbench()
+model.setup(Ctx(rate=ADC_RATE, n=4096, channels=2))
+show(model)  # returns after Ctrl+C
+```
+
+`show` takes the structure once. Changing the model afterwards does not change
+an open tab. See the [launch contract](CONTRACTS.md#launch) for what the
+server does and refuses.
 
 ## Export the examples
-
-Run from the repository root with [uv](../README.md#development).
 
 ```sh
 uv run --locked python -m workbench --export dist/workbench
 ```
 
-The command creates the directory and writes or replaces six JSON files.
-
-| Files | Configured model |
-| --- | --- |
-| `time-domain.json` | [Time domain](../examples/time_domain.py), one channel, 256 samples at 1,024 Hz |
-| `ddc.json` | [DDC testbench](../examples/ddc/README.md), two input channels, 4,096 samples at 1.024 MHz |
-| `ber-bpsk.json`, `ber-qpsk.json` | [BER testbenches](../examples/ber/README.md) with the constellation viewer disabled |
-| `ber-bpsk-viewer.json`, `ber-qpsk-viewer.json` | The same testbenches with the [constellation viewer](../examples/ber/README.md#live-constellations) enabled |
-
-Both BER pairs use the live example's default 10 dB Es/N0 and 4,096-bit frames.
+The command creates the directory and writes or replaces one JSON file per
+name in the table above, such as `ddc.json`.
 
 ## Inspect a model in Python
 
@@ -44,9 +93,35 @@ See the [structure document contract](CONTRACTS.md#structure-document) for
 channel coordinates, rates and the distinction between declarations and
 current values.
 
-## Check the exporter
+## Check the Workbench
 
 ```sh
-uv run --locked just test tests/test_workbench_structure.py
 uv run --locked just check
+uv run --locked just workbench-check
+```
+
+`just check` covers the Python side, including the exporter and the server.
+`just workbench-check` covers the page. It needs the packages from
+`just workbench-sync` and an installed Google Chrome. It exports the examples
+to `workbench/web/tests/fixtures`, type-checks the TypeScript, runs the
+headless tests under Node, builds the page and then drives Chrome.
+
+## Work on the page
+
+The page's source is in `workbench/web`.
+
+| Directory | Holds |
+| --- | --- |
+| `src/core` | Structure types and the projection of a scope into a scene. No browser API. |
+| `src/layout` | Sizing rules and the ELK Layered adapter. No browser API. |
+| `src/views` | The [view host](CONTRACTS.md#view-host) and the React Flow diagram. |
+| `tests/core` | Tests that run under Node without a DOM. |
+| `tests/browser` | Playwright checks of the diagram inside a frame and of the served page. |
+
+For quick iteration, serve one model on port 8765 and start the development
+server in another terminal. It reads the model from that port.
+
+```sh
+uv run --locked python -m workbench ddc --port 8765 --no-browser
+npm --prefix workbench/web run dev
 ```
