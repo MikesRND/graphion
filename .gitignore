@@ -174,3 +174,9 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+# Workbench page: installed packages, exported fixtures and browser check output.
+# The built page and the built check harness fall under dist/ above.
+node_modules/
+workbench/web/tests/fixtures/
+workbench/web/tests/browser/results/

@@ -64,5 +64,18 @@ pr-title title:
 # Run every pre-merge check.
 check: fmt-check lint types test docs
 
+# Install the Workbench page's locked Node packages.
+workbench-sync:
+    npm --prefix workbench/web ci --ignore-scripts
+
+# Build the page that `python -m workbench` serves.
+workbench-build:
+    npm --prefix workbench/web run build
+
+# Check the Workbench page against documents exported from the examples.
+workbench-check:
+    uv run --locked python -m workbench --export workbench/web/tests/fixtures
+    npm --prefix workbench/web run check
+
 # Run the pre-merge checks and build the distributions, as CI does.
 ci: check build
