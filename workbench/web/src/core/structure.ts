@@ -157,5 +157,29 @@ export function readStructure(value: unknown): StructureDocument {
       throw new StructureError(`The document has no ${name} with an origin and ports.`)
     }
   }
+  // Check what a diagram reads, so a damaged record is refused here with its place
+  // instead of failing somewhere inside the projection.
+  const isEnd = (end: unknown) => isRecord(end) && typeof end.path === 'string' && typeof end.port === 'string'
+  ;(description.blocks as unknown[]).forEach((block, index) => {
+    const whole =
+      isRecord(block) &&
+      typeof block.path === 'string' &&
+      isRecord(block.definition) &&
+      typeof block.definition.qualname === 'string' &&
+      Array.isArray(block.children) &&
+      Array.isArray(block.declarations) &&
+      block.declarations.every((declaration) => isRecord(declaration) && typeof declaration.name === 'string')
+    if (!whole) throw new StructureError(`Block record ${index} of the description is incomplete.`)
+  })
+  ;(description.connections as unknown[]).forEach((connection, index) => {
+    const whole =
+      isRecord(connection) &&
+      typeof connection.owner === 'string' &&
+      isEnd(connection.source) &&
+      isEnd(connection.destination)
+    if (!whole) throw new StructureError(`Connection record ${index} of the description is incomplete.`)
+  })
+  // Cast to StructureDocument: the checks above cover every field the diagram reads.
+  // The remaining fields are trusted to follow schema 3, which the Python tests pin.
   return value as unknown as StructureDocument
 }

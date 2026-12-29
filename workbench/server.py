@@ -2,6 +2,7 @@
 
 import json
 import re
+import threading
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -108,12 +109,22 @@ def show(root: Block, *, port: int = 0, open_browser: bool = True) -> None:
     server = _bind(root, port, ASSETS)
     url = f"http://{ADDRESS}:{server.server_address[1]}/"
     print(f"Workbench is at {url} until you press Ctrl+C.", flush=True)
+    # Serve from another thread. Opening a terminal browser blocks until it exits,
+    # and it could never load the page if the server only started afterwards.
+    serving = threading.Thread(target=server.serve_forever, daemon=True)
+    serving.start()
     try:
-        # The socket already listens, so a tab that opens early waits for the loop below.
         if open_browser:
             webbrowser.open(url)
-        server.serve_forever()
+        _wait(serving)
     except KeyboardInterrupt:
         pass
     finally:
+        server.shutdown()
         server.server_close()
+
+
+def _wait(thread: threading.Thread) -> None:
+    # A join without a timeout can hold back Ctrl+C on some platforms.
+    while thread.is_alive():
+        thread.join(0.5)

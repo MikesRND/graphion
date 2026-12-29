@@ -19,14 +19,20 @@ describe('readStructure', () => {
     expect(() => readStructure(value)).toThrow(/no description/)
   })
 
+  // `any` here stands for parsed JSON that each case damages on purpose.
+  type Json = Record<string, any>
   test.each([
-    ['blocks', (raw: Record<string, any>) => delete raw.description.blocks],
-    ['connections', (raw: Record<string, any>) => (raw.description.connections = {})],
-    ['sources', (raw: Record<string, any>) => delete raw.sources],
-    ['rates', (raw: Record<string, any>) => (raw.rates.ports = [])],
-  ])('refuses a version 3 document without usable %s', (part, damage) => {
-    const raw = structuredClone(loadFixture('ddc')) as Record<string, any>
+    ['list of blocks', (raw: Json) => delete raw.description.blocks],
+    ['list of connections', (raw: Json) => (raw.description.connections = {})],
+    ['sources', (raw: Json) => delete raw.sources],
+    ['rates', (raw: Json) => (raw.rates.ports = [])],
+    ['Block record 1 .* incomplete', (raw: Json) => delete raw.description.blocks[1].declarations],
+    ['Block record 0 .* incomplete', (raw: Json) => (raw.description.blocks[0].path = 7)],
+    ['Connection record 2 .* incomplete', (raw: Json) => delete raw.description.connections[2].source.port],
+  ])('refuses a version 3 document: %s', (message, damage) => {
+    const raw = structuredClone(loadFixture('ddc')) as Json
     damage(raw)
-    expect(() => readStructure(raw)).toThrow(new RegExp(`no .*${part}`))
+    expect(() => readStructure(raw)).toThrow(StructureError)
+    expect(() => readStructure(raw)).toThrow(new RegExp(message))
   })
 })

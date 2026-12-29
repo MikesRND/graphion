@@ -3,6 +3,7 @@
 import http.client
 import json
 import threading
+import urllib.request
 
 import pytest
 
@@ -166,25 +167,38 @@ def test_show_requires_setup(page, monkeypatch):
         show(TimeDomain(), open_browser=False)
 
 
-def test_show_announces_its_address_opens_it_and_stops_on_interrupt(model, page, monkeypatch, capsys):
+def test_show_serves_before_it_opens_the_browser_and_stops_on_interrupt(model, page, monkeypatch, capsys):
     opened = []
-    sockets = []
 
-    def interrupt(bound):
-        sockets.append(bound.socket)
+    def browse(url):
+        # A terminal browser blocks here until it has loaded the page and been closed.
+        with urllib.request.urlopen(url + "structure.json", timeout=5) as response:
+            opened.append((url, json.load(response)))
         raise KeyboardInterrupt
 
     monkeypatch.setattr(server, "ASSETS", page)
-    monkeypatch.setattr(server.webbrowser, "open", opened.append)
-    monkeypatch.setattr(server.ThreadingHTTPServer, "serve_forever", interrupt)
+    monkeypatch.setattr(server.webbrowser, "open", browse)
     show(model)
-    (url,) = opened
+    ((url, document),) = opened
     assert url.startswith("http://127.0.0.1:")
     assert url in capsys.readouterr().out
-    assert sockets[0].fileno() == -1
+    assert document == structure_document(model)
+    with pytest.raises(OSError):
+        urllib.request.urlopen(url, timeout=5)
 
+
+def test_show_without_a_browser_waits_for_the_interrupt(model, page, monkeypatch):
+    waited = []
+
+    def interrupt(thread):
+        waited.append(thread.is_alive())
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(server, "ASSETS", page)
+    monkeypatch.setattr(server.webbrowser, "open", lambda url: pytest.fail("opened a browser"))
+    monkeypatch.setattr(server, "_wait", interrupt)
     show(model, open_browser=False)
-    assert opened == [url]
+    assert waited == [True]
 
 
 def test_launcher_names_match_the_exported_examples():
@@ -203,7 +217,18 @@ def test_launcher_shows_the_named_example(monkeypatch):
     assert second == {"port": 0, "open_browser": True}
 
 
-@pytest.mark.parametrize("arguments", [[], ["ddc", "--export", "out"], ["unknown"]])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        [],
+        ["ddc", "--export", "out"],
+        ["unknown"],
+        ["ddc", "--port", "70000"],
+        ["ddc", "--port", "-1"],
+        ["--export", "out", "--port", "8123"],
+        ["--export", "out", "--no-browser"],
+    ],
+)
 def test_launcher_needs_exactly_one_action(arguments, capsys):
     with pytest.raises(SystemExit) as exit_info:
         main(arguments)

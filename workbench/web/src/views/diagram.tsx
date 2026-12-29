@@ -192,6 +192,13 @@ function Diagram({ host, drawing }: { host: ViewHost; drawing: Drawing }) {
           onFitView={() => {
             following.current = true
           }}
+          // The zoom buttons are the reader's choice too, though they send no gesture.
+          onZoomIn={() => {
+            following.current = false
+          }}
+          onZoomOut={() => {
+            following.current = false
+          }}
         />
       </ReactFlow>
     </div>

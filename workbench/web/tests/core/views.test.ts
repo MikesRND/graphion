@@ -6,7 +6,7 @@ const VIEWS = fileURLToPath(new URL('../../src/views/', import.meta.url))
 // What a view must reach through its host. `host.window.requestAnimationFrame` passes,
 // a bare `requestAnimationFrame` does not.
 const PAGE_GLOBALS =
-  /(?<![.\w$'"`-])(window|document|requestAnimationFrame|cancelAnimationFrame|ResizeObserver|getComputedStyle|devicePixelRatio|matchMedia)\b(?!\s*[:?]|['"`-])/
+  /(?<![.\w$'"`-]|typeof )(window|document|globalThis|self|navigator|location|requestAnimationFrame|cancelAnimationFrame|ResizeObserver|getComputedStyle|devicePixelRatio|matchMedia)\b(?!\s*[:?]|['"`-])/
 
 // The frame checks cannot see this mistake: inside the frame, the globals are the host.
 test('views reach the page only through their host', () => {

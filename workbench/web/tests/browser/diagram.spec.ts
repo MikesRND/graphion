@@ -292,6 +292,18 @@ test('the reader can pan, zoom and fit, and cannot move, connect or delete anyth
   await page.waitForTimeout(250)
   expect(at(await current(), 'root/dut').width).toBeCloseTo(at(zoomed, 'root/dut').width, 1)
 
+  // The zoom buttons count as the reader's choice as well.
+  await frame.getByRole('button', { name: /fit view/i }).click()
+  await settled(page, structure)
+  await frame.getByRole('button', { name: /zoom out/i }).click()
+  await expect(async () => {
+    expect(at(await current(), 'root/dut').width).toBeLessThan(at(zoomed, 'root/dut').width)
+  }).toPass()
+  const shrunk = await settled(page, structure)
+  await page.evaluate(() => window.harness.resize(900, 520))
+  await page.waitForTimeout(250)
+  expect(at(await current(), 'root/dut').width).toBeCloseTo(at(shrunk, 'root/dut').width, 1)
+
   // Fit shows everything again, and resizing follows once more.
   await frame.getByRole('button', { name: /fit view/i }).click()
   expectRootDrawn(await settled(page, structure), structure)
