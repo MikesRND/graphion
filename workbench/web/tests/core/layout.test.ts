@@ -1,9 +1,10 @@
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import { projectScope } from '../../src/core/scene'
 import { readStructure } from '../../src/core/structure'
-import { boundaryId, type Drawing, type DrawnNode, type Point } from '../../src/layout/drawing'
+import { boundaryId, scopeDrawings, type Drawing, type DrawnNode, type Point } from '../../src/layout/drawing'
 import { elkLayered } from '../../src/layout/elk'
 import { BLOCK, BOUNDARY, FONTS, LABEL, sizeScene, type TextMeasure } from '../../src/layout/metrics'
+import { panToShow, showsNode } from '../../src/layout/viewport'
 import { FIXTURES, loadFixture, scopes, type FixtureName } from '../fixtures'
 
 // Node has no fonts. A fixed advance per character is enough to exercise the rules.
@@ -201,5 +202,99 @@ describe('elkLayered', () => {
   test('a scope with nothing to show gives an empty drawing', async () => {
     const drawing = await layout({ scope: 'root', nodes: [], wires: [] })
     expect(drawing).toMatchObject({ scope: 'root', nodes: [], wires: [] })
+  })
+})
+
+describe('scopeDrawings', () => {
+  test('returning to a cached scope supersedes a layout still in flight', async () => {
+    const root = await layout(sized('ddc'))
+    const dut = await layout(sized('ddc', 'root/dut'))
+    let finish!: (drawing: Drawing) => void
+    const pending = new Promise<Drawing>((resolve) => {
+      finish = resolve
+    })
+    const draw = vi.fn((scope: string) => (scope === 'root' ? Promise.resolve(root) : pending))
+    const request = scopeDrawings(draw)
+
+    expect(await request('root')).toBe(root)
+    const firstVisit = request('root/dut')
+    expect(await request('root')).toBe(root)
+    finish(dut)
+    expect(await firstVisit).toBeUndefined()
+    expect(await request('root/dut')).toBe(dut)
+    expect(draw.mock.calls).toEqual([['root'], ['root/dut']])
+  })
+
+  test('only an error for the current scope reaches the page', async () => {
+    const root = await layout(sized('ddc'))
+    let fail!: (error: Error) => void
+    const pending = new Promise<Drawing>((_, reject) => {
+      fail = reject
+    })
+    const request = scopeDrawings((scope) => (scope === 'root' ? Promise.resolve(root) : pending))
+
+    const firstVisit = request('root/dut')
+    expect(await request('root')).toBe(root)
+    fail(new Error('layout failed'))
+    expect(await firstVisit).toBeUndefined()
+    await expect(request('root/dut')).rejects.toThrow('layout failed')
+  })
+})
+
+describe('viewport', () => {
+  const node: DrawnNode = {
+    id: 'root/a',
+    kind: 'block',
+    title: 'a',
+    subtitle: 'A',
+    composite: true,
+    x: 100,
+    y: 50,
+    width: 120,
+    height: 80,
+    ports: [],
+  }
+  const drawing: Drawing = { scope: 'root', width: 400, height: 300, nodes: [node], wires: [] }
+  const area = { x: 48, y: 0, width: 752, height: 580 }
+
+  test('a view shows a node when any part of it is inside the area', () => {
+    expect(showsNode(drawing, { x: 0, y: 0, zoom: 1 }, area)).toBe(true)
+    // One pixel of the right edge is left of the area's far side.
+    expect(showsNode(drawing, { x: 699, y: 0, zoom: 1 }, area)).toBe(true)
+    expect(showsNode(drawing, { x: 700, y: 0, zoom: 1 }, area)).toBe(false)
+    expect(showsNode(drawing, { x: 0, y: -130, zoom: 1 }, area)).toBe(false)
+    // The drawing's own extent says nothing: its nodes do.
+    expect(showsNode(drawing, { x: -200, y: 0, zoom: 1 }, area)).toBe(false)
+    expect(showsNode(drawing, { x: 0, y: -129, zoom: 2 }, area)).toBe(true)
+    expect(showsNode({ ...drawing, nodes: [] }, { x: 0, y: 0, zoom: 1 }, area)).toBe(false)
+  })
+
+  test('a node in full view stays where it is', () => {
+    expect(panToShow(node, { x: 0, y: 0, zoom: 1 }, area, 8)).toBeNull()
+    // Touching the edge still shows all of it.
+    expect(panToShow(node, { x: -52, y: -50, zoom: 1 }, area, 8)).toBeNull()
+  })
+
+  test('a node out of view moves the least distance that shows all of it, clear of the edge', () => {
+    expect(panToShow(node, { x: -400, y: 0, zoom: 1 }, area, 8)).toEqual({ x: -44, y: 0, zoom: 1 })
+    expect(panToShow(node, { x: 0, y: -400, zoom: 1 }, area, 8)).toEqual({ x: 0, y: -42, zoom: 1 })
+    expect(panToShow(node, { x: 900, y: 700, zoom: 1 }, area, 8)).toEqual({ x: 572, y: 442, zoom: 1 })
+    // At twice the size the same node is 240 by 160.
+    expect(panToShow(node, { x: 900, y: 0, zoom: 2 }, area, 8)).toEqual({ x: 352, y: 0, zoom: 2 })
+  })
+
+  test('a node larger than the area keeps its top left corner in view', () => {
+    const small = { x: 48, y: 0, width: 100, height: 60 }
+    expect(panToShow(node, { x: 300, y: 200, zoom: 1 }, small, 8)).toEqual({ x: -44, y: -42, zoom: 1 })
+    expect(panToShow(node, { x: -44, y: -42, zoom: 1 }, small, 8)).toBeNull()
+  })
+
+  test('a node that just fits takes priority over the focus margin on each axis', () => {
+    // At twice the size this node has three pixels to spare horizontally and none vertically.
+    const tight = { x: 48, y: 0, width: 243, height: 160 }
+    const centred = { x: -150.5, y: -100, zoom: 2 }
+    expect(panToShow(node, { x: 0, y: -200, zoom: 2 }, tight, 8)).toEqual(centred)
+    expect(panToShow(node, { x: -300, y: -99.75, zoom: 2 }, tight, 8)).toEqual(centred)
+    expect(panToShow(node, centred, tight, 8)).toBeNull()
   })
 })

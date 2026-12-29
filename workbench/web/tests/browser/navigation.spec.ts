@@ -1,0 +1,395 @@
+// Exercise navigation through the launched page, including real browser history.
+import { expect, test, type CDPSession, type Locator, type Page } from '@playwright/test'
+import { block, loadFixture, ownedConnections, type RawStructure } from '../fixtures'
+import { workbenchUrl } from './launchers'
+
+const url = workbenchUrl('ddc')
+const model = loadFixture('ddc')
+const open = (page: Page, name: string) => page.getByRole('link', { name: `Open ${name}`, exact: true })
+const hierarchy = (page: Page) => page.getByRole('navigation', { name: 'Block hierarchy' })
+const viewport = (page: Page) => page.locator('.react-flow__viewport').evaluate((view) => view.style.transform)
+const centre = async (locator: Locator) => {
+  const { x, y, width, height } = (await locator.boundingBox())!
+  return { x: x + width / 2, y: y + height / 2 }
+}
+// A fitted scale that is not a round number leaves a block a fraction of a pixel short of whole.
+const WHOLE = 0.99
+/** The link under a point of the page, by its name. */
+const linkAt = (page: Page, { x, y }: { x: number; y: number }) =>
+  page.evaluate(([x, y]) => document.elementFromPoint(x!, y!)?.closest('a')?.getAttribute('aria-label'), [x, y])
+
+// One composite inside another, each alone in its scope, so both are drawn in the same place.
+function nested(): RawStructure {
+  const structure = loadFixture('time-domain')
+  const shell = block(structure, 'root')
+  structure.description.blocks = [
+    { ...shell, children: ['root/a'] },
+    { ...shell, path: 'root/a', children: ['root/a/b'] },
+    { ...shell, path: 'root/a/b', children: ['root/a/b/tone'] },
+    { ...block(structure, 'root/tone'), path: 'root/a/b/tone' },
+  ]
+  structure.description.connections = []
+  return structure
+}
+
+let problems: string[]
+test.beforeEach(({ page }) => {
+  problems = []
+  page.on('pageerror', (error) => problems.push(error.message))
+  page.on('console', (message) => {
+    if (message.type() === 'error' || message.type() === 'warning') problems.push(message.text())
+  })
+})
+test.afterEach(() => {
+  expect(problems).toEqual([])
+})
+
+async function expectScope(page: Page, path: string) {
+  const diagram = page.locator('[data-scope]')
+  await expect(diagram).toHaveAttribute('data-scope', path)
+  await expect(hierarchy(page).getByRole('listitem')).toHaveText(path.split('/'))
+  await expect(hierarchy(page).locator('[aria-current="page"]')).toHaveText(path.split('/').at(-1)!)
+  await expect(diagram.locator('[data-kind="block"] .wb-title')).toHaveText(
+    block(model, path).children.map((child) => child.split('/').at(-1)!),
+  )
+  await expect(diagram.locator('path[data-wire]')).toHaveCount(ownedConnections(model, path).length)
+}
+
+test('follow composite links and breadcrumbs in one snapshot, leaving leaf blocks and ports inert', async ({ page }) => {
+  let reads = 0
+  page.on('request', (request) => {
+    if (request.url().endsWith('/structure.json')) reads++
+  })
+  await page.goto(url)
+  await expectScope(page, 'root')
+  await expect(page.locator('[data-node] a')).toHaveCount(1)
+  await open(page, 'dut').click()
+  await expectScope(page, 'root/dut')
+  await expect(hierarchy(page).locator('[aria-current]')).toBeFocused()
+  await expect(page.locator('[data-kind="input"] .wb-title')).toHaveText('x')
+  await expect(page.locator('[data-kind="output"] .wb-title')).toHaveText('bands')
+  await expect(page.locator('[data-label]')).toHaveText(['all → [0:2]', 'all → [2:4]', 'all → [4:6]'])
+  await expect(page.locator('[data-node] a')).toHaveCount(3)
+
+  await open(page, 'ddc1').press('Enter')
+  await expectScope(page, 'root/dut/ddc1')
+  await expect(page.locator('[data-node] a')).toHaveCount(0)
+  await hierarchy(page).getByRole('link', { name: 'dut' }).press('Enter')
+  await expectScope(page, 'root/dut')
+  await open(page, 'ddc2').click()
+  await expectScope(page, 'root/dut/ddc2')
+  await hierarchy(page).getByRole('link', { name: 'root' }).click()
+  await expectScope(page, 'root')
+  expect(reads).toBe(1)
+})
+
+test('Back and Forward restore each manual view and Fit follows the current canvas size', async ({ page }) => {
+  await page.goto(url)
+  await expectScope(page, 'root')
+  const initial = await viewport(page)
+  await page.mouse.move(100, 120)
+  await page.mouse.down()
+  await page.mouse.move(160, 170, { steps: 4 })
+  await page.mouse.up()
+  const panned = await viewport(page)
+  expect(panned).not.toBe(initial)
+  await open(page, 'dut').click()
+  await expectScope(page, 'root/dut')
+  const inside = await viewport(page)
+  await page.getByRole('button', { name: /zoom out/i }).click()
+  await expect.poll(() => viewport(page)).not.toBe(inside)
+  const zoomed = await viewport(page)
+
+  await page.goBack()
+  await expectScope(page, 'root')
+  expect(await viewport(page)).toBe(panned)
+  await page.goForward()
+  await expectScope(page, 'root/dut')
+  expect(await viewport(page)).toBe(zoomed)
+
+  await page.getByRole('button', { name: 'Fit view' }).click()
+  await expect.poll(() => viewport(page)).toBe(inside)
+  await hierarchy(page).getByRole('link', { name: 'root' }).click()
+  await expectScope(page, 'root')
+  expect(await viewport(page)).toBe(panned)
+  await page.setViewportSize({ width: 580, height: 380 })
+  await open(page, 'dut').click()
+  await expectScope(page, 'root/dut')
+  expect(await viewport(page)).not.toBe(inside)
+  for (const node of await page.locator('[data-node]').all()) await expect(node).toBeInViewport({ ratio: 1 })
+})
+
+test('a direct link and a reload open the requested scope, while a leaf link returns to root', async ({ page }) => {
+  await page.goto(url + '#root/dut/ddc0')
+  await expectScope(page, 'root/dut/ddc0')
+  const fitted = await viewport(page)
+  await page.getByRole('button', { name: /zoom in/i }).click()
+  await expect.poll(() => viewport(page)).not.toBe(fitted)
+  await page.reload()
+  await expectScope(page, 'root/dut/ddc0')
+  expect(await viewport(page)).toBe(fitted)
+  await page.goto(url + '#root/dut/ddc0/fir')
+  await expectScope(page, 'root')
+  await expect(page).toHaveURL(url + '#root')
+})
+
+test('a broken inner scope reports the bad connection and leaves a way back', async ({ page }) => {
+  const damaged = loadFixture('ddc')
+  const connection = ownedConnections(damaged, 'root/dut')[0]!
+  connection.source.port = 'missing'
+  await page.route('**/structure.json', (route) => route.fulfill({ json: damaged }))
+  await page.goto(url)
+  await expectScope(page, 'root')
+  await open(page, 'dut').click()
+  await expect(page.getByRole('alert')).toContainText(`${connection.source.path}.missing`)
+  await expect(page.getByRole('main')).toBeHidden()
+  await hierarchy(page).getByRole('link', { name: 'root' }).click()
+  await expectScope(page, 'root')
+  await expect(open(page, 'dut')).toBeInViewport()
+  await expect(page.getByRole('alert')).toBeHidden()
+})
+
+test('escaped names remain a single breadcrumb and leave room for the link icon', async ({ page }) => {
+  const structure = loadFixture('time-domain')
+  const name = 'bank/left~right #1 %20'
+  const path = 'root/bank~1left~0right #1 %20'
+  const child = path + '/tone'
+  structure.description.blocks = [
+    { ...block(structure, 'root'), children: [path] },
+    { ...block(structure, 'root'), path, children: [child] },
+    { ...block(structure, 'root/tone'), path: child },
+  ]
+  structure.description.connections = []
+  await page.route('**/structure.json', (route) => route.fulfill({ json: structure }))
+  await page.setViewportSize({ width: 375, height: 480 })
+  await page.goto(url)
+  const link = open(page, name)
+  await expect(link).toBeVisible()
+  const gap = await link.evaluate((anchor) => {
+    const text = document.createRange()
+    text.selectNodeContents(anchor.parentElement!.querySelector('.wb-title')!)
+    return anchor.querySelector('svg')!.getBoundingClientRect().left - text.getBoundingClientRect().right
+  })
+  expect(gap).toBeGreaterThan(0)
+  await link.click()
+  await expect(page).toHaveURL(url + '#root/bank~1left~0right%20%231%20%2520')
+  await expect(hierarchy(page).getByRole('listitem')).toHaveText(['root', name])
+  const current = hierarchy(page).locator('[aria-current]')
+  await expect(current).toBeInViewport({ ratio: 1 })
+  await expect(page.locator('[data-kind="block"] .wb-title')).toHaveText('tone')
+  await page.setViewportSize({ width: 900, height: 480 })
+  await expect(hierarchy(page).getByRole('link', { name: 'root' })).toBeInViewport({ ratio: 1 })
+  await page.setViewportSize({ width: 375, height: 480 })
+  await expect(current).toBeInViewport({ ratio: 1 })
+})
+
+test('a drag that starts on a composite pans the diagram and opens nothing', async ({ page }) => {
+  await page.goto(url)
+  await expectScope(page, 'root')
+  const before = await viewport(page)
+  const from = await centre(open(page, 'dut'))
+  await page.mouse.move(from.x, from.y)
+  await page.mouse.down()
+  // The release is still over the block, where a click would open it.
+  await page.mouse.move(from.x + 30, from.y + 15, { steps: 6 })
+  await page.mouse.up()
+  await expect.poll(() => viewport(page)).not.toBe(before)
+  await expect(page).toHaveURL(url)
+  await expectScope(page, 'root')
+  await expect(open(page, 'dut')).toBeInViewport({ ratio: 1 })
+  await open(page, 'dut').click()
+  await expectScope(page, 'root/dut')
+})
+
+test('a double click opens one level, and a later click opens the next', async ({ page }) => {
+  await page.route('**/structure.json', (route) => route.fulfill({ json: nested() }))
+  await page.goto(url)
+  const at = await centre(open(page, 'a'))
+  await page.mouse.click(at.x, at.y)
+  await expect(page.locator('[data-scope]')).toHaveAttribute('data-scope', 'root/a')
+  // The opened scope drew its own composite under the pointer.
+  expect(await linkAt(page, at)).toBe('Open b')
+  await page.mouse.down({ clickCount: 2 })
+  await page.mouse.up({ clickCount: 2 })
+  await expect(page).toHaveURL(url + '#root/a')
+  await expect(page.locator('[data-scope]')).toHaveAttribute('data-scope', 'root/a')
+  await open(page, 'b').click()
+  await expect(page.locator('[data-scope]')).toHaveAttribute('data-scope', 'root/a/b')
+  await expect(hierarchy(page).getByRole('listitem')).toHaveText(['root', 'a', 'b'])
+})
+
+test('a remembered view that would show an empty canvas gives way to a fitted one', async ({ page }) => {
+  await page.goto(url)
+  await expectScope(page, 'root')
+  await page.mouse.move(60, 120)
+  await page.mouse.down()
+  await page.mouse.move(560, 420, { steps: 6 })
+  await page.mouse.up()
+  const panned = await viewport(page)
+  await open(page, 'dut').click()
+  await expectScope(page, 'root/dut')
+  // In the same window the reader's view of root comes back as it was left.
+  await page.goBack()
+  await expectScope(page, 'root')
+  expect(await viewport(page)).toBe(panned)
+  await page.goForward()
+  await expectScope(page, 'root/dut')
+  // In a window this small that view would hold no block at all.
+  await page.setViewportSize({ width: 500, height: 400 })
+  await page.goBack()
+  await expectScope(page, 'root')
+  for (const node of await page.locator('[data-node]').all()) await expect(node).toBeInViewport({ ratio: WHOLE })
+  // Fitted again, the scope follows the window as a new one does.
+  const fitted = await viewport(page)
+  await page.setViewportSize({ width: 900, height: 600 })
+  await expect.poll(() => viewport(page)).not.toBe(fitted)
+  for (const node of await page.locator('[data-node]').all()) await expect(node).toBeInViewport({ ratio: WHOLE })
+})
+
+test('Tab brings a composite that was panned out of sight into view before Enter opens it', async ({ page }) => {
+  await page.goto(url + '#root/dut')
+  await expectScope(page, 'root/dut')
+  for (let step = 0; step < 4; step++) await page.getByRole('button', { name: /zoom in/i }).click()
+  for (let drag = 0; drag < 2; drag++) {
+    await page.mouse.move(640, 700)
+    await page.mouse.down()
+    await page.mouse.move(640, 100, { steps: 5 })
+    await page.mouse.up()
+  }
+  const blocks = page.locator('[data-kind="block"]')
+  for (const node of await blocks.all()) await expect(node).not.toBeInViewport()
+
+  await hierarchy(page).getByRole('link', { name: 'root' }).focus()
+  await page.keyboard.press('Tab')
+  await expect(open(page, 'ddc0')).toBeFocused()
+  await expect(page.locator('[data-node="root/dut/ddc0"]')).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Tab')
+  await expect(open(page, 'ddc1')).toBeFocused()
+  await expect(page.locator('[data-node="root/dut/ddc1"]')).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Enter')
+  await expectScope(page, 'root/dut/ddc1')
+})
+
+test('Tab shows the entire block when the available width barely fits it', async ({ page }) => {
+  await page.goto(url + '#root/dut')
+  await expectScope(page, 'root/dut')
+  for (let step = 0; step < 4; step++) await page.getByRole('button', { name: /zoom in/i }).click()
+  const block = page.locator('[data-node="root/dut/ddc0"]')
+  // Leave three pixels beyond the zoomed block and the strip reserved for the controls.
+  const width = Math.ceil((await block.boundingBox())!.width) + 48 + 3
+  await page.setViewportSize({ width, height: 650 })
+  await expect(block).not.toBeInViewport()
+  await hierarchy(page).getByRole('link', { name: 'root' }).focus()
+  await page.keyboard.press('Tab')
+  await expect(open(page, 'ddc0')).toBeFocused()
+  await expect(block).toBeInViewport({ ratio: WHOLE })
+})
+
+test('a press on a composite that is half out of view opens it where it is', async ({ page }) => {
+  await page.goto(url)
+  await expectScope(page, 'root')
+  const box = (await open(page, 'dut').boundingBox())!
+  // Drag the canvas until the left edge of the window cuts the block in half.
+  await page.mouse.move(box.x - 30, box.y - 40)
+  await page.mouse.down()
+  await page.mouse.move(-30 - box.width / 2, box.y - 40, { steps: 6 })
+  await page.mouse.up()
+  await expect(open(page, 'dut')).toBeInViewport()
+  await expect(open(page, 'dut')).not.toBeInViewport({ ratio: 0.6 })
+  const cut = await viewport(page)
+  await page.mouse.move(box.width / 4, box.y + box.height / 2)
+  await page.mouse.down()
+  expect(await viewport(page)).toBe(cut)
+  await page.mouse.up()
+  await expectScope(page, 'root/dut')
+})
+
+test('a block whose name cannot be written into an address is drawn without a link', async ({ page }) => {
+  const structure = loadFixture('time-domain')
+  const path = 'root/lone\ud800'
+  structure.description.blocks = [
+    { ...block(structure, 'root'), children: [path] },
+    { ...block(structure, 'root'), path, children: [path + '/tone'] },
+    { ...block(structure, 'root/tone'), path: path + '/tone' },
+  ]
+  structure.description.connections = []
+  await page.route('**/structure.json', (route) => route.fulfill({ json: structure }))
+  await page.goto(url)
+  await expect(page.locator('[data-scope]')).toHaveAttribute('data-scope', 'root')
+  await expect(page.locator('.wb-composite')).toHaveCount(1)
+  await expect(page.locator('.wb-composite')).toBeInViewport({ ratio: 1 })
+  await expect(page.locator('[data-node] a')).toHaveCount(0)
+  await expect(page.getByRole('status')).toBeHidden()
+  // No address spells the name either, so one that tries returns to the root.
+  await page.goto(url + '#root/lone%ED%A0%80')
+  await expect(page).toHaveURL(url + '#root')
+  await expect(page.locator('.wb-composite')).toHaveCount(1)
+})
+
+test.describe('by touch', () => {
+  test.use({ hasTouch: true })
+
+  // Chrome counts taps by the times the events carry, so a double tap stays one
+  // however long the page takes to answer the first.
+  async function tap(session: CDPSession, { x, y }: { x: number; y: number }, seconds: number) {
+    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }], timestamp: seconds })
+    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], timestamp: seconds + 0.03 })
+  }
+
+  test('a tap opens a composite and a finger that starts on one pans or zooms the diagram', async ({ page }) => {
+    const session = await page.context().newCDPSession(page)
+    await page.goto(url)
+    await expectScope(page, 'root')
+    const from = await centre(open(page, 'dut'))
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', points: { x: number; y: number }[]) =>
+      session.send('Input.dispatchTouchEvent', { type, touchPoints: points.map((point, id) => ({ ...point, id })) })
+
+    const before = await viewport(page)
+    await touch('touchStart', [from])
+    for (let step = 1; step <= 6; step++) await touch('touchMove', [{ x: from.x + 10 * step, y: from.y + 15 * step }])
+    await touch('touchEnd', [])
+    await expect.poll(() => viewport(page)).not.toBe(before)
+    await expect(page).toHaveURL(url)
+    await expectScope(page, 'root')
+
+    // A pan changes the transform too. Spreading two fingers must enlarge the block.
+    await page.getByRole('button', { name: 'Fit view' }).tap()
+    await expect.poll(() => viewport(page)).toBe(before)
+    const blockWidth = () =>
+      page.locator('[data-node="root/dut"]').evaluate((node) => node.getBoundingClientRect().width)
+    const fittedWidth = await blockWidth()
+    const pinch = (spread: number) => [
+      { x: from.x - 10 - spread, y: from.y },
+      { x: from.x + 10 + spread, y: from.y },
+    ]
+    await touch('touchStart', pinch(0))
+    for (let step = 1; step <= 6; step++) await touch('touchMove', pinch(10 * step))
+    await touch('touchEnd', [])
+    await expect.poll(blockWidth).toBeGreaterThan(fittedWidth)
+    await expectScope(page, 'root')
+
+    await page.getByRole('button', { name: 'Fit view' }).tap()
+    await expect.poll(() => viewport(page)).toBe(before)
+    await open(page, 'dut').tap()
+    await expectScope(page, 'root/dut')
+    await hierarchy(page).getByRole('link', { name: 'root' }).tap()
+    await expectScope(page, 'root')
+  })
+
+  test('a double tap opens one level', async ({ page }) => {
+    await page.route('**/structure.json', (route) => route.fulfill({ json: nested() }))
+    const session = await page.context().newCDPSession(page)
+    await page.goto(url)
+    const at = await centre(open(page, 'a'))
+    const now = Date.now() / 1000
+    await tap(session, at, now)
+    await expect(page.locator('[data-scope]')).toHaveAttribute('data-scope', 'root/a')
+    expect(await linkAt(page, at)).toBe('Open b')
+    await tap(session, at, now + 0.15)
+    await expect(page).toHaveURL(url + '#root/a')
+    await expect(page.locator('[data-scope]')).toHaveAttribute('data-scope', 'root/a')
+    // A tap of its own, later, opens the next level.
+    await tap(session, at, now + 5)
+    await expect(page.locator('[data-scope]')).toHaveAttribute('data-scope', 'root/a/b')
+  })
+})

@@ -98,6 +98,39 @@ path instead. The server skips symbolic links elsewhere in the build.
 The page refuses a document whose `description.schema_version` is not `3` and
 shows the reason instead of a diagram.
 
+## Hierarchy navigation
+
+The page reads one structure document per load. The address fragment
+selects a scope within that snapshot. With no fragment the page shows
+`root`. A link such as `#root/dut/ddc1` follows the recorded children from
+the root. Only a block with children can be opened below the root.
+Malformed fragments, unknown paths and links to leaves return to `#root`.
+
+Links percent-encode each [path component](../docs/reference/introspection.md#root-record)
+after Graphion escapes the registration name. Breadcrumbs show the original
+names and link to every ancestor. A composite block has a double outline
+and carries a link, marked by a chevron, that opens it. Leaves and boundary
+ports have no links. A block whose name is not well-formed Unicode cannot
+be written into an address. It is drawn without a link and its scope
+cannot be opened. Following a link or using browser history changes the
+diagram without fetching another document. A late layout cannot replace a
+more recent choice of scope.
+
+A click, a tap or Enter on a focused link follows it. No navigation needs
+hover, a double click, a secondary button or a keyboard. How much of a
+block its link covers may change and is not part of this contract. The
+link ignores the second click of a double click, so a double click or a
+double tap opens one level. A drag or a pinch that starts on a link pans
+or zooms the diagram and opens nothing. Keyboard focus on a link pans its
+block into view when any of it is hidden. The focus margin shrinks to
+show the whole block when space is tight. If the block itself is too
+large, the view shows its top left corner so the name stays visible.
+
+Each scope shows its direct children and the connections it owns. Its own
+inputs supply signals on the left and its outputs receive signals on the
+right. Only the current scope's wiring appears, including channel labels
+on the connections to its boundary.
+
 ## View host
 
 **Provisional.** A view is built from a host and draws plain data.
@@ -130,7 +163,11 @@ type MountView<Data> = (host: ViewHost) => View<Data>
 
 ### Drawing
 
-The diagram view is a `MountView<Drawing>`. A drawing is one scope after
+The diagram view is a `MountView<Drawing>`. The page supplies an optional
+second argument to `mountDiagram(host, linkTo)` to turn composite paths
+into links for a single snapshot. `linkTo` answers `null` for a path that
+has no address, and that block gets no link. A host that omits `linkTo`
+gets a standalone diagram without navigation. A drawing is one scope after
 layout, in layout units with the origin at the top left.
 
 | Field | Meaning |
@@ -168,5 +205,10 @@ The diagram draws exactly this geometry. It lets the reader pan, zoom and
 fit, and offers no way to move a block or to add, change or remove a wire.
 Fit shows the full drawing, including routes and labels, clear of the
 controls. It can shrink below 10% when necessary and never enlarges the
-drawing beyond 100%. A new drawing starts fitted. Resizing keeps it fitted
-until the reader pans or zooms. Fit resumes that behaviour.
+drawing beyond 100%. Each scope starts fitted. Resizing keeps it fitted
+until the reader pans or zooms. Fit resumes that behaviour for this scope.
+With navigation enabled the view remembers each scope's manual pan and zoom
+until the view is destroyed. Returning to a fitted scope fits it to the
+current container size. Returning to a remembered view that would show
+none of the scope's nodes fits the scope instead. Reloading keeps the path
+and starts fitted.

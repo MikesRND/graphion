@@ -35,17 +35,26 @@ serves until Ctrl+C. The tab shows the model's top level, laid out
 automatically with signal flow from left to right.
 
 - Each block shows its name, its class and its ports in declaration order,
-  inputs on the left and outputs on the right. A double outline marks a block
-  that has children. A standalone leaf appears as one block labelled `root`
-  with its class and ports.
+  inputs on the left and outputs on the right. A standalone leaf appears as
+  one block labelled `root` with its class and ports.
+- Click a double-outlined block with a chevron to open it, or tab to it
+  and press Enter. The block's own ports appear at the edges of the diagram.
+  Use the breadcrumbs above the diagram to return to any ancestor. The
+  browser's Back and Forward buttons also work.
 - Each wire is one recorded connection. A range such as `[2:4]` selects
   source rows. An arrow shows placement at the destination, as in
   `all → [2:4]` or `[0:2] → [2:4]`.
-- Drag the background to pan and scroll to zoom. The lower left buttons zoom
-  and fit the whole diagram. Nothing in the diagram can be moved or edited.
+- Drag anywhere in the diagram to pan and scroll to zoom. The page
+  remembers each scope's pan and zoom while you explore. The lower left
+  Fit button makes the current scope follow the window size again. The
+  diagram is read-only.
 
-Pass `--port PORT` for a fixed port and `--no-browser` to open the address
-yourself, for example through a forwarded port.
+In the DDC example, open `dut` to see how three branches fill `bands`.
+Open `ddc1` to see the tuner and filters in the middle branch. The address
+now ends in `#root/dut/ddc1`. Reloading opens that scope fitted to the page.
+The link works while the server is running. Pass `--port PORT` for a fixed
+port and `--no-browser` to open the address yourself, for example through
+a forwarded port.
 
 ## Open your own model
 
