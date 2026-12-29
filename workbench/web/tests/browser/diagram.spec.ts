@@ -17,6 +17,7 @@ interface Point {
 }
 interface Drawn {
   viewport: { width: number; height: number }
+  controls: Box
   nodes: (Box & { id: string })[]
   ports: (Point & { node: string; port: string })[]
   wires: { id: string; source: [string, string]; destination: [string, string]; samples: Point[] }[]
@@ -32,6 +33,7 @@ function read(frame: Frame): Promise<Drawn> {
     }
     return {
       viewport: { width: innerWidth, height: innerHeight },
+      controls: box(document.querySelector('.react-flow__controls')!),
       nodes: [...document.querySelectorAll<HTMLElement>('[data-node]')].map((element) => ({
         id: element.dataset.node!,
         ...box(element),
@@ -73,15 +75,24 @@ const within = (point: Point, area: Box, margin = 0) =>
   point.y > area.y + margin &&
   point.y < area.y + area.height - margin
 
-const visible = (drawn: Drawn) =>
-  drawn.nodes.length > 0 &&
-  drawn.nodes.every(
-    (node) =>
-      node.x >= 0 &&
-      node.y >= 0 &&
-      node.x + node.width <= drawn.viewport.width &&
-      node.y + node.height <= drawn.viewport.height,
-  )
+function expectVisible({ viewport, controls, nodes, labels, wires }: Drawn) {
+  const inView = ({ x, y }: Point) => x >= 0 && y >= 0 && x <= viewport.width && y <= viewport.height
+  expect(nodes.length).toBeGreaterThan(0)
+  for (const box of [...nodes, ...labels]) {
+    const right = box.x + box.width
+    const bottom = box.y + box.height
+    expect(inView(box) && inView({ x: right, y: bottom }), JSON.stringify(box)).toBe(true)
+    const clear =
+      right <= controls.x ||
+      box.x >= controls.x + controls.width ||
+      bottom <= controls.y ||
+      box.y >= controls.y + controls.height
+    expect(clear, `controls cover ${JSON.stringify(box)}`).toBe(true)
+  }
+  for (const wire of wires) {
+    expect(wire.samples.find((point) => !inView(point) || within(point, controls)), wire.id).toBeUndefined()
+  }
+}
 
 /**
  * Wait until the view has drawn the scope, fitted it into the frame and come to rest.
@@ -96,7 +107,7 @@ async function settled(page: Page, structure: RawStructure, scope = 'root'): Pro
     await frame.evaluate(() => new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(next))))
     drawn = await read(frame)
     expect(drawn.wires).toHaveLength(ownedConnections(structure, scope).length)
-    expect(visible(drawn)).toBe(true)
+    expectVisible(drawn)
     expect(drawn.nodes).toEqual(earlier.nodes)
   }).toPass({ timeout: 10_000 })
   return drawn
@@ -210,6 +221,67 @@ test('inside dut the labels show where each whole source goes on bands', async (
     ['root/dut/ddc1', 'all → [2:4]'],
     ['root/dut/ddc2', 'all → [4:6]'],
   ])
+})
+
+// These return paths and their labels extend well past the two blocks.
+function feedback(): RawStructure {
+  const raw = loadFixture('time-domain')
+  const children = ['root/a', 'root/b']
+  const ports = [0, 1, 2, 3]
+  const declarations = [
+    ...ports.map((i) => ({ name: `x${i}`, kind: 'In' })),
+    ...ports.map((i) => ({ name: `y${i}`, kind: 'Out' })),
+  ]
+  raw.description.blocks = [
+    { path: 'root', definition: { qualname: 'Feedback' }, children, declarations: [] },
+    ...children.map((path) => ({ path, definition: { qualname: 'Bank' }, children: [], declarations })),
+  ]
+  const channels = { start: { kind: 'resolved', value: 0 }, stop: { kind: 'resolved', value: 1 } }
+  raw.description.connections = children.flatMap((path, index) =>
+    ports.map((i) => ({
+      owner: 'root',
+      source: { path, port: `y${i}`, channels },
+      destination: { path: children[1 - index]!, port: `x${i}`, channels: null },
+    })),
+  )
+  return raw
+}
+
+test('Fit includes feedback wires and channel labels on open, after zoom and on resize', async ({ page }) => {
+  const structure = feedback()
+  await page.goto(HARNESS)
+  await page.evaluate(async (data) => {
+    await window.harness.open(data)
+    window.harness.resize(520, 360)
+  }, structure)
+  const start = await settled(page, structure)
+  expect(start.labels).toHaveLength(8)
+  const frame = page.frames().at(-1)!
+  await frame.getByRole('button', { name: /zoom in/i }).click()
+  await expect.poll(async () => (await read(frame)).nodes[0]!.width).toBeGreaterThan(start.nodes[0]!.width)
+  await frame.getByRole('button', { name: /fit view/i }).click()
+  expect((await settled(page, structure)).nodes).toEqual(start.nodes)
+  await page.evaluate(() => window.harness.resize(520, 200))
+  const short = await settled(page, structure)
+  expect(short.labels).toHaveLength(8)
+  expect(short.nodes[0]!.width).toBeLessThan(start.nodes[0]!.width)
+})
+
+test('Fit can shrink a wide diagram below ten percent without hiding it behind the controls', async ({ page }) => {
+  const structure = loadFixture('time-domain')
+  const first = block(structure, 'root').children[0]!
+  block(structure, first).definition.qualname = 'W'.repeat(1500)
+  await page.goto(HARNESS)
+  await page.evaluate(async (data) => {
+    await window.harness.open(data)
+    window.harness.resize(520, 160)
+  }, structure)
+  const drawn = await settled(page, structure)
+  const frame = page.frames().at(-1)!
+  const unscaled = await frame.locator(`[data-node="${first}"]`).evaluate((node) => node.clientWidth)
+  const scale = drawn.nodes.find((node) => node.id === first)!.width / unscaled
+  expect(scale).toBeGreaterThan(0)
+  expect(scale).toBeLessThan(0.1)
 })
 
 test('the view fits again when its frame is resized', async ({ page }) => {

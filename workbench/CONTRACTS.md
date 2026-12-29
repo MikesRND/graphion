@@ -166,3 +166,7 @@ ports has no label.
 
 The diagram draws exactly this geometry. It lets the reader pan, zoom and
 fit, and offers no way to move a block or to add, change or remove a wire.
+Fit shows the full drawing, including routes and labels, clear of the
+controls. It can shrink below 10% when necessary and never enlarges the
+drawing beyond 100%. A new drawing starts fitted. Resizing keeps it fitted
+until the reader pans or zooms. Fit resumes that behaviour.

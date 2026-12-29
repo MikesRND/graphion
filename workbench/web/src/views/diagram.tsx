@@ -1,9 +1,11 @@
 // The diagram view. It draws a finished drawing with React Flow and lets the reader
 // pan, zoom and fit. Nothing in it can move a block or change a connection.
-import { useCallback, useEffect, useMemo, useRef, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
+  ControlButton,
   Controls,
+  getViewportForBounds,
   Handle,
   Position,
   ReactFlow,
@@ -23,8 +25,21 @@ import { wirePath } from './path'
 type DiagramNode = Node<{ node: DrawnNode }, 'node'>
 type DiagramWire = Edge<{ wire: DrawnWire }, 'wire'>
 
-// Fit the whole drawing, but never enlarge text beyond its natural size.
-const FIT = { padding: '24px', maxZoom: 1 } as const
+// ELK includes the outer routes, labels and margin. React Flow's fitView only
+// measures nodes. Reserve 48 px for the 26 px controls and their 15 px inset
+// on the left, and 20 px for the attribution below. Fit never enlarges text.
+function fitDrawing(drawing: Drawing, container: HTMLElement) {
+  const width = Math.max(1, container.clientWidth)
+  const height = Math.max(1, container.clientHeight)
+  return getViewportForBounds(
+    { x: 0, y: 0, width: drawing.width, height: drawing.height },
+    width,
+    height,
+    0,
+    1,
+    { left: Math.min(48, width - 1), bottom: Math.min(20, height - 1) },
+  )
+}
 
 // The layout measured text in these fonts and sizes. Drawing with the same values
 // is what keeps every name inside the box that was reserved for it.
@@ -103,13 +118,21 @@ const nodeTypes = { node: NodeBox }
 const edgeTypes = { wire: WirePath }
 
 function Diagram({ host, drawing }: { host: ViewHost; drawing: Drawing }) {
-  const flow = useRef<ReactFlowInstance<DiagramNode, DiagramWire> | null>(null)
+  const [flow, setFlow] = useState<ReactFlowInstance<DiagramNode, DiagramWire> | null>(null)
+  const [fit, setFit] = useState(() => fitDrawing(drawing, host.container))
   // The view shows the whole drawing until the reader pans or zooms. After that a
   // resize leaves their view alone, and the Fit control hands it back.
   const following = useRef(true)
-  const fit = useCallback(() => {
-    if (following.current) void flow.current?.fitView(FIT)
-  }, [])
+  useEffect(() => {
+    following.current = true
+    const observer = new host.window.ResizeObserver(() => setFit(fitDrawing(drawing, host.container)))
+    observer.observe(host.container)
+    return () => observer.disconnect()
+  }, [host, drawing])
+
+  useEffect(() => {
+    if (following.current) void flow?.setViewport(fit)
+  }, [flow, fit])
 
   const nodes = useMemo(
     () =>
@@ -137,24 +160,6 @@ function Diagram({ host, drawing }: { host: ViewHost; drawing: Drawing }) {
     [drawing],
   )
 
-  // Draw on a frame of the window that shows the view, after React Flow has taken
-  // the new nodes or the new size.
-  useEffect(() => {
-    let frame = 0
-    const refit = () => {
-      host.window.cancelAnimationFrame(frame)
-      frame = host.window.requestAnimationFrame(fit)
-    }
-    following.current = true
-    refit()
-    const observer = new host.window.ResizeObserver(refit)
-    observer.observe(host.container)
-    return () => {
-      observer.disconnect()
-      host.window.cancelAnimationFrame(frame)
-    }
-  }, [host, drawing, fit])
-
   return (
     <div className="wb-diagram" style={METRICS} data-scope={drawing.scope}>
       <ReactFlow<DiagramNode, DiagramWire>
@@ -162,17 +167,13 @@ function Diagram({ host, drawing }: { host: ViewHost; drawing: Drawing }) {
         edges={edges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
-        // React Flow fits the first drawing before it shows it, so nothing jumps.
-        fitView
-        fitViewOptions={FIT}
-        onInit={(instance) => {
-          flow.current = instance
-        }}
+        defaultViewport={fit}
+        onInit={setFlow}
         onMoveStart={(event) => {
           // Only a gesture carries an event. The view's own fits do not.
           if (event) following.current = false
         }}
-        minZoom={0.1}
+        minZoom={Math.min(0.1, fit.zoom)}
         maxZoom={2}
         nodesDraggable={false}
         nodesConnectable={false}
@@ -188,10 +189,7 @@ function Diagram({ host, drawing }: { host: ViewHost; drawing: Drawing }) {
       >
         <Controls
           showInteractive={false}
-          fitViewOptions={FIT}
-          onFitView={() => {
-            following.current = true
-          }}
+          showFitView={false}
           // The zoom buttons are the reader's choice too, though they send no gesture.
           onZoomIn={() => {
             following.current = false
@@ -199,7 +197,25 @@ function Diagram({ host, drawing }: { host: ViewHost; drawing: Drawing }) {
           onZoomOut={() => {
             following.current = false
           }}
-        />
+        >
+          <ControlButton
+            title="Fit view"
+            aria-label="Fit view"
+            onClick={() => {
+              following.current = true
+              void flow?.setViewport(fit)
+            }}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path
+                d="M1 6V1H6 M10 1H15V6 M15 10V15H10 M6 15H1V10"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+              />
+            </svg>
+          </ControlButton>
+        </Controls>
       </ReactFlow>
     </div>
   )
