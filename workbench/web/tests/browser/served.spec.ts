@@ -1,0 +1,40 @@
+// The page a user opens: the production build, served by `python -m workbench`.
+import { expect, test } from '@playwright/test'
+import { block, loadFixture, ownedConnections } from '../fixtures'
+
+const WORKBENCH = `http://127.0.0.1:${process.env.WORKBENCH_PORT}/`
+
+test('the launcher serves a page that draws the model under its own content policy', async ({ page }) => {
+  const problems: string[] = []
+  page.on('pageerror', (error) => problems.push(error.message))
+  page.on('console', (message) => {
+    if (message.type() === 'error' || message.type() === 'warning') problems.push(message.text())
+  })
+  const structure = loadFixture('time-domain')
+
+  const response = await page.goto(WORKBENCH)
+  expect(response!.headers()['content-security-policy']).toContain("script-src 'self'")
+  await expect(page.locator('[data-node]')).toHaveCount(block(structure, 'root').children.length)
+  await expect(page.locator('path[data-wire]')).toHaveCount(ownedConnections(structure, 'root').length)
+  await expect(page).toHaveTitle('TimeDomain · Graphion Workbench')
+  await expect(page.getByRole('status')).toBeHidden()
+  await expect(page.locator('[data-node="root/filter"]')).toBeInViewport({ ratio: 1 })
+  expect(problems).toEqual([])
+})
+
+test('the page refuses a description schema it does not know and says so', async ({ page }) => {
+  await page.route('**/structure.json', (route) =>
+    route.fulfill({ json: { description: { schema_version: 4 }, sources: {}, rates: {} } }),
+  )
+  await page.goto(WORKBENCH)
+  await expect(page.getByRole('alert')).toHaveText(
+    'This Workbench reads Graphion description schema 3, and this document uses schema 4.',
+  )
+  await expect(page.locator('[data-node]')).toHaveCount(0)
+})
+
+test('the page reports a structure document it cannot fetch', async ({ page }) => {
+  await page.route('**/structure.json', (route) => route.fulfill({ status: 404, body: '' }))
+  await page.goto(WORKBENCH)
+  await expect(page.getByRole('alert')).toContainText('answered 404')
+})

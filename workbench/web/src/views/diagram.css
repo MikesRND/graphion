@@ -1,0 +1,109 @@
+.wb-diagram {
+  width: 100%;
+  height: 100%;
+  background: #f5f6f8;
+  color: #1c2430;
+}
+
+.wb-diagram .react-flow__node {
+  cursor: default;
+}
+
+/* The outline is a shadow, not a border, so ports and names are placed from the
+   box's outer edge, the same edge the layout measured from. */
+.wb-node {
+  position: relative;
+  border-radius: 6px;
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1.5px #7f8da0;
+}
+
+/* A second outline says there is more inside. */
+.wb-composite {
+  box-shadow:
+    inset 0 0 0 1.5px #7f8da0,
+    0 0 0 2px #ffffff,
+    0 0 0 3.5px #7f8da0;
+}
+
+.wb-title {
+  position: absolute;
+  left: var(--block-padding);
+  right: var(--block-padding);
+  top: 8px;
+  font: var(--title-font);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.wb-subtitle {
+  position: absolute;
+  left: var(--block-padding);
+  right: var(--block-padding);
+  top: 26px;
+  font: var(--subtitle-font);
+  line-height: 14px;
+  color: #556172;
+  white-space: nowrap;
+}
+
+.wb-input,
+.wb-output {
+  border-radius: 14px;
+  background: #e9edf2;
+}
+
+.wb-input .wb-title,
+.wb-output .wb-title {
+  top: 0;
+  bottom: 0;
+  line-height: 28px;
+  text-align: center;
+}
+
+.wb-diagram .react-flow__handle.wb-port {
+  width: 7px;
+  height: 7px;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  background: #3f5f7d;
+  cursor: default;
+}
+
+.wb-port-name {
+  position: absolute;
+  transform: translateY(-50%);
+  font: var(--port-font);
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.wb-port-name.wb-in {
+  left: var(--block-padding);
+}
+
+.wb-port-name.wb-out {
+  right: var(--block-padding);
+}
+
+.wb-wire path {
+  fill: none;
+  stroke: #3f5f7d;
+  stroke-width: 1.5;
+}
+
+.wb-wire circle {
+  fill: #3f5f7d;
+}
+
+.wb-label rect {
+  fill: #ffffff;
+  stroke: #3f5f7d;
+  stroke-width: 1;
+}
+
+.wb-label text {
+  font: var(--label-font);
+  fill: #1f3d5a;
+}
