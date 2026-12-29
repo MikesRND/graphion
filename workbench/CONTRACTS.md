@@ -122,7 +122,9 @@ block its link covers may change and is not part of this contract. The
 link ignores the second click of a double click, so a double click or a
 double tap opens one level. A drag or a pinch that starts on a link pans
 or zooms the diagram and opens nothing. Keyboard focus on a link pans its
-block into view when any of it is hidden.
+block into view when any of it is hidden. The focus margin shrinks to
+show the whole block when space is tight. If the block itself is too
+large, the view shows its top left corner so the name stays visible.
 
 Each scope shows its direct children and the connections it owns. Its own
 inputs supply signals on the left and its outputs receive signals on the

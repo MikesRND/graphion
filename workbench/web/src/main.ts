@@ -4,7 +4,7 @@ import './page.css'
 import { scopeHref, scopeLink, scopeTrail } from './core/navigation'
 import { blockName, projectScope, ROOT } from './core/scene'
 import { readStructure } from './core/structure'
-import type { Drawing } from './layout/drawing'
+import { scopeDrawings, type Drawing } from './layout/drawing'
 import { elkLayered } from './layout/elk'
 import { sizeScene } from './layout/metrics'
 import { mountDiagram } from './views/diagram'
@@ -57,31 +57,24 @@ async function open(): Promise<void> {
   const diagram = mountDiagram(host, scopeLink)
   const measure = textMeasure(host)
   const layout = elkLayered()
-  const drawings = new Map<string, Drawing>()
-  let request = 0
+  const requestDrawing = scopeDrawings((scope) => layout(sizeScene(projectScope(structure, scope), measure)))
 
   async function navigate() {
-    const ticket = ++request
     let trail = scopeTrail(structure, window.location.hash)
     if (!trail) {
       window.history.replaceState(null, '', scopeHref(ROOT))
       trail = [ROOT]
     }
     const scope = trail.at(-1)!
-    let drawing = drawings.get(scope)
+    let drawing: Drawing | undefined
     try {
-      if (!drawing) {
-        drawing = await layout(sizeScene(projectScope(structure, scope), measure))
-        drawings.set(scope, drawing)
-      }
+      drawing = await requestDrawing(scope)
     } catch (error) {
-      if (ticket !== request) return
       breadcrumbs(trail)
       report(error)
       return
     }
-    // Back or another link may have overtaken an unfinished layout.
-    if (ticket !== request) return
+    if (!drawing) return
     status.hidden = true
     host.container.hidden = false
     breadcrumbs(trail)

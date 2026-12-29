@@ -34,20 +34,21 @@ export function showsNode(drawing: Drawing, viewport: Viewport, area: Area): boo
 /**
  * The least pan that brings a whole node into an area, or null while all of it shows.
  *
- * A node that has to move stops `margin` inside the area. One that cannot fit keeps
- * its top left corner in view, because its name is there.
+ * Leave room for the focus ring on both sides where possible. A node that cannot
+ * fit keeps its top left corner in view, because its name is there.
  */
 export function panToShow(node: DrawnNode, viewport: Viewport, area: Area, margin: number): Viewport | null {
   const shift = (start: number, size: number, offset: number, low: number, extent: number) => {
     const from = start * viewport.zoom + offset
     const length = size * viewport.zoom
     if (from >= low && from + length <= low + extent) return 0
-    if (from < low + margin || length > extent - 2 * margin) return low + margin - from
-    return low + extent - margin - (from + length)
+    if (length > extent) return low + Math.min(margin, extent / 2) - from
+    const inset = Math.min(margin, (extent - length) / 2)
+    if (from < low) return low + inset - from
+    return low + extent - inset - (from + length)
   }
   const dx = shift(node.x, node.width, viewport.x, area.x, area.width)
   const dy = shift(node.y, node.height, viewport.y, area.y, area.height)
-  // Less than half a pixel is rounding, not a node out of place.
-  if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return null
+  if (dx === 0 && dy === 0) return null
   return { x: viewport.x + dx, y: viewport.y + dy, zoom: viewport.zoom }
 }

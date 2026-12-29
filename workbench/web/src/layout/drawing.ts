@@ -90,6 +90,28 @@ export interface Drawing {
 export type LayoutEngine = (graph: LayoutGraph) => Promise<Drawing>
 
 /**
+ * Cache drawings for one snapshot. Only the latest request may return a drawing
+ * or report an error, even when it goes back to a scope that is already cached.
+ */
+export function scopeDrawings(layout: (scope: string) => Promise<Drawing>) {
+  const drawings = new Map<string, Drawing>()
+  let request = 0
+  return async (scope: string): Promise<Drawing | undefined> => {
+    const ticket = ++request
+    const cached = drawings.get(scope)
+    if (cached) return cached
+
+    try {
+      const drawing = await layout(scope)
+      drawings.set(scope, drawing)
+      if (ticket === request) return drawing
+    } catch (error) {
+      if (ticket === request) throw error
+    }
+  }
+}
+
+/**
  * The node that stands for one of the scope's own ports. A block path starts with
  * `root`, so it never equals this JSON list.
  */

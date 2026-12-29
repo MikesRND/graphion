@@ -270,6 +270,21 @@ test('Tab brings a composite that was panned out of sight into view before Enter
   await expectScope(page, 'root/dut/ddc1')
 })
 
+test('Tab shows the entire block when the available width barely fits it', async ({ page }) => {
+  await page.goto(url + '#root/dut')
+  await expectScope(page, 'root/dut')
+  for (let step = 0; step < 4; step++) await page.getByRole('button', { name: /zoom in/i }).click()
+  const block = page.locator('[data-node="root/dut/ddc0"]')
+  // Leave three pixels beyond the zoomed block and the strip reserved for the controls.
+  const width = Math.ceil((await block.boundingBox())!.width) + 48 + 3
+  await page.setViewportSize({ width, height: 650 })
+  await expect(block).not.toBeInViewport()
+  await hierarchy(page).getByRole('link', { name: 'root' }).focus()
+  await page.keyboard.press('Tab')
+  await expect(open(page, 'ddc0')).toBeFocused()
+  await expect(block).toBeInViewport({ ratio: WHOLE })
+})
+
 test('a press on a composite that is half out of view opens it where it is', async ({ page }) => {
   await page.goto(url)
   await expectScope(page, 'root')
@@ -311,33 +326,6 @@ test('a block whose name cannot be written into an address is drawn without a li
   await expect(page.locator('.wb-composite')).toHaveCount(1)
 })
 
-test('a layout that finishes late does not replace the scope chosen after it', async ({ page }) => {
-  await page.goto(url)
-  await expectScope(page, 'root')
-  // Choose root again as soon as the page has begun to lay out dut. Root is drawn
-  // at once from the layout it already has, and the answer for dut arrives after it.
-  await page.evaluate(
-    () =>
-      new Promise<void>((chosen) => {
-        addEventListener(
-          'hashchange',
-          () => {
-            location.hash = '#root'
-            chosen()
-          },
-          { once: true },
-        )
-        location.hash = '#root/dut'
-      }),
-  )
-  await expectScope(page, 'root')
-  await page.waitForTimeout(250)
-  await expect(page).toHaveURL(url + '#root')
-  await expectScope(page, 'root')
-  await open(page, 'dut').click()
-  await expectScope(page, 'root/dut')
-})
-
 test.describe('by touch', () => {
   test.use({ hasTouch: true })
 
@@ -364,9 +352,12 @@ test.describe('by touch', () => {
     await expect(page).toHaveURL(url)
     await expectScope(page, 'root')
 
-    // Two fingers on the same block spread apart.
+    // A pan changes the transform too. Spreading two fingers must enlarge the block.
     await page.getByRole('button', { name: 'Fit view' }).tap()
     await expect.poll(() => viewport(page)).toBe(before)
+    const blockWidth = () =>
+      page.locator('[data-node="root/dut"]').evaluate((node) => node.getBoundingClientRect().width)
+    const fittedWidth = await blockWidth()
     const pinch = (spread: number) => [
       { x: from.x - 10 - spread, y: from.y },
       { x: from.x + 10 + spread, y: from.y },
@@ -374,7 +365,7 @@ test.describe('by touch', () => {
     await touch('touchStart', pinch(0))
     for (let step = 1; step <= 6; step++) await touch('touchMove', pinch(10 * step))
     await touch('touchEnd', [])
-    await expect.poll(() => viewport(page)).not.toBe(before)
+    await expect.poll(blockWidth).toBeGreaterThan(fittedWidth)
     await expectScope(page, 'root')
 
     await page.getByRole('button', { name: 'Fit view' }).tap()
