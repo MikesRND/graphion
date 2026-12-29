@@ -77,6 +77,16 @@ describe('readStructure', () => {
     ['rates', (raw: Json) => (raw.rates.ports = [])],
     ['Block record 1 .* incomplete', (raw: Json) => delete raw.description.blocks[1].declarations],
     ['Block record 0 .* incomplete', (raw: Json) => (raw.description.blocks[0].path = 7)],
+    ['Block record 3 .* incomplete', (raw: Json) => delete raw.description.blocks[3].definition.module],
+    ['Block record 2 .* incomplete', (raw: Json) => delete raw.description.blocks[2].parameters],
+    ['Block record 2 .* incomplete', (raw: Json) => (raw.description.blocks[2].parameters = [])],
+    ['Block record 4 .* incomplete', (raw: Json) => delete raw.description.blocks[4].declarations[0].kind],
+    ['Block record 4 .* incomplete', (raw: Json) => (raw.description.blocks[4].declarations[1].value_type = 'Array')],
+    ['Unresolved record 0 .* incomplete', (raw: Json) => (raw.description.unresolved = [null])],
+    [
+      'Unresolved record 1 .* incomplete',
+      (raw: Json) => (raw.description.unresolved = [{ path: 'root', fact: 'topology' }, { path: 'root' }]),
+    ],
     ['Connection record 2 .* incomplete', (raw: Json) => delete raw.description.connections[2].source.port],
   ])('refuses a version 3 document: %s', (message, damage) => {
     const raw = structuredClone(loadFixture('ddc')) as Json

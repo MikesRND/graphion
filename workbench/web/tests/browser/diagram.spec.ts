@@ -228,13 +228,17 @@ function feedback(): RawStructure {
   const raw = loadFixture('time-domain')
   const children = ['root/a', 'root/b']
   const ports = [0, 1, 2, 3]
+  // Real records supply the fields this check does not care about, which the page still requires.
+  const shell = block(raw, 'root')
+  const port = block(raw, 'root/tone').declarations.find((declaration) => declaration.kind === 'Out')!
+  const named = (qualname: string) => ({ ...shell.definition, qualname })
   const declarations = [
-    ...ports.map((i) => ({ name: `x${i}`, kind: 'In' })),
-    ...ports.map((i) => ({ name: `y${i}`, kind: 'Out' })),
+    ...ports.map((i) => ({ ...port, name: `x${i}`, kind: 'In' })),
+    ...ports.map((i) => ({ ...port, name: `y${i}`, kind: 'Out' })),
   ]
   raw.description.blocks = [
-    { path: 'root', definition: { qualname: 'Feedback' }, children, declarations: [] },
-    ...children.map((path) => ({ path, definition: { qualname: 'Bank' }, children: [], declarations })),
+    { ...shell, definition: named('Feedback'), children, declarations: [] },
+    ...children.map((path) => ({ ...shell, path, definition: named('Bank'), children: [], declarations })),
   ]
   const channels = { start: { kind: 'resolved', value: 0 }, stop: { kind: 'resolved', value: 1 } }
   raw.description.connections = children.flatMap((path, index) =>

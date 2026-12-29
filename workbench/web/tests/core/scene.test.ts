@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { blockName, projectScope, ROOT } from '../../src/core/scene'
+import { blockName, projectScope, ROOT, wireConnection, wireId } from '../../src/core/scene'
 import { readStructure, StructureError, type StructureDocument } from '../../src/core/structure'
 import { block, FIXTURES, loadFixture, portNames, scopes, type FixtureName } from '../fixtures'
 
@@ -119,4 +119,29 @@ test('blockName undoes the path escaping of a registration name', () => {
   expect(blockName('root/dut/ddc1')).toBe('ddc1')
   expect(blockName('root/a~1b~0c')).toBe('a/b~c')
   expect(blockName('root/x~01')).toBe('x~1')
+})
+
+describe('wire ids', () => {
+  test.each(FIXTURES)('%s: every connection has an id that leads back to it', (name) => {
+    const document = read(name)
+    document.description.connections.forEach((_, index) => {
+      expect(wireConnection(document, wireId(index))).toBe(index)
+    })
+    expect(wireConnection(document, wireId(document.description.connections.length))).toBeNull()
+  })
+
+  test.each([
+    ['wire-'],
+    ['wire-01'],
+    ['wire--1'],
+    ['wire-1.5'],
+    ['wire-1e0'],
+    [' wire-1'],
+    ['wire-1 '],
+    ['1'],
+    [1],
+    [null],
+  ])('%j names no connection', (id) => {
+    expect(wireConnection(read('ddc'), id)).toBeNull()
+  })
 })

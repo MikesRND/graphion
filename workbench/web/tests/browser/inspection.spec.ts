@@ -1,0 +1,689 @@
+// Select blocks, ports and wires in the launched page and in a foreign frame, and
+// compare what the inspector shows with the exported document.
+import { expect, test, type CDPSession, type Frame, type Locator, type Page } from '@playwright/test'
+import { inspect, type Inspection } from '../../src/core/inspection'
+import { readStructure, type StructureDocument } from '../../src/core/structure'
+import type { Selection } from '../../src/core/workspace'
+import { loadFixture } from '../fixtures'
+import { TOPOLOGIES, workbenchUrl } from './launchers'
+
+const HARNESS = `http://127.0.0.1:${process.env.HARNESS_PORT}/tests/browser/harness.html`
+const url = workbenchUrl('ddc')
+
+type Surface = Page | Frame
+const inspector = (page: Page) => page.getByRole('complementary', { name: 'Inspector' })
+const subtitle = (page: Page) => inspector(page).locator('header p')
+const body = (surface: Surface, name: string) => surface.getByRole('button', { name: `Inspect ${name}`, exact: true })
+const node = (surface: Surface, path: string) => surface.locator(`[data-node="${path}"]`)
+/** A port wherever it is drawn: on its block, or at the edge of its block's own diagram. */
+const port = (surface: Surface, path: string, name: string) =>
+  surface.getByRole('button', { name: `Inspect port ${path}.${name}`, exact: true })
+// A block's middle can lie on a port's name. Its title never does.
+const TITLE = { position: { x: 16, y: 14 } }
+const enter = (page: Page, name: string) => page.getByRole('main').getByRole('link', { name: `Open ${name}` })
+const viewport = (surface: Surface) => surface.locator('.react-flow__viewport').evaluate((view) => view.style.transform)
+const scope = (page: Page) => page.locator('[data-scope]')
+const centre = async (locator: Locator) => {
+  const { x, y, width, height } = (await locator.boundingBox())!
+  return { x: x + width / 2, y: y + height / 2 }
+}
+
+/**
+ * The library withholds the click that ends a drag with a listener it removes on the
+ * next turn of the timers. A press sent sooner than any hand could send it would be
+ * withheld too, so wait for that turn.
+ */
+const settled = (surface: Surface) => surface.evaluate(() => new Promise((turn) => setTimeout(turn, 0)))
+
+/** The classes of the element under a point of the page. */
+const under = (page: Page, { x, y }: { x: number; y: number }) =>
+  page.evaluate(([x, y]) => document.elementFromPoint(x!, y!)?.getAttribute('class') ?? '', [x, y])
+
+/** A point of a wire's route where a press reaches that wire and nothing drawn over it. */
+function onWire(surface: Surface, id: string): Promise<{ x: number; y: number }> {
+  return surface.evaluate((id) => {
+    const route = document.querySelector<SVGPathElement>(`path[data-wire="${id}"]`)!
+    const toScreen = route.getScreenCTM()!
+    const length = route.getTotalLength()
+    for (let along = length / 2; along < length; along += 3) {
+      const { x, y } = route.getPointAtLength(along).matrixTransform(toScreen)
+      if (document.elementFromPoint(x, y)?.closest(`[data-hit="${id}"]`)) return { x, y }
+    }
+    throw new Error(`No point of ${id} can be pressed`)
+  }, id)
+}
+
+interface Shown {
+  title: string
+  subtitle: string
+  open: string | null
+  groups: { title: string; facts: { label: string; value: string; note: string | null; linked: boolean }[] }[]
+}
+
+/** Everything the inspector shows, read from the page. */
+function shown(page: Page): Promise<Shown> {
+  return inspector(page).evaluate((panel) => ({
+    title: panel.querySelector('h2')!.textContent,
+    subtitle: panel.querySelector('header p')!.textContent,
+    open: panel.querySelector('a')?.getAttribute('href') ?? null,
+    groups: [...panel.querySelectorAll('section')].map((section) => ({
+      title: section.querySelector('h3')!.textContent,
+      facts: [...section.querySelectorAll('.wb-fact')].map((row) => ({
+        label: row.querySelector('dt')!.textContent,
+        value: row.querySelector('.wb-fact-value')!.textContent,
+        note: row.querySelector('small')?.textContent ?? null,
+        linked: row.querySelector('button') !== null,
+      })),
+    })),
+  }))
+}
+
+/** What the inspector should show for the core's reading of a selection. */
+function expected(structure: StructureDocument, selection: Selection): Shown {
+  const inspection = inspect(structure, selection) as Inspection
+  return {
+    title: inspection.title,
+    subtitle: inspection.subtitle,
+    open: inspection.composite && '#' + inspection.composite,
+    groups: inspection.groups.map(({ title, facts }) => ({
+      title,
+      facts: facts.map((row) => ({
+        label: row.label,
+        value: row.value,
+        note: row.note ?? null,
+        linked: row.select !== undefined,
+      })),
+    })),
+  }
+}
+
+const value = (view: Shown, group: string, label: string) =>
+  view.groups.find(({ title }) => title === group)?.facts.find((row) => row.label === label)?.value
+
+let problems: string[]
+test.beforeEach(({ page }) => {
+  problems = []
+  page.on('pageerror', (error) => problems.push(error.message))
+  page.on('console', (message) => {
+    if (message.type() === 'error' || message.type() === 'warning') problems.push(message.text())
+  })
+})
+test.afterEach(() => {
+  expect(problems).toEqual([])
+})
+
+// One block, one port and one wire of each topology, each with something of its own to show.
+const CASES = {
+  'time-domain': { block: 'root/filter', port: ['root/tone', 'y'], wire: ['root/filter', 'root/scope_out'] },
+  ddc: { block: 'root/dut', port: ['root/dut', 'bands'], wire: ['root/dut', 'root/scope1'] },
+  'ber-bpsk': { block: 'root/chan', port: ['root/counter', 'ref'], wire: ['root/delay', 'root/counter'] },
+  'ber-qpsk-viewer': { block: 'root/viewer', port: ['root/viewer', 'points'], wire: ['root/rx', 'root/viewer'] },
+} as const satisfies Record<(typeof TOPOLOGIES)[number], unknown>
+
+for (const name of TOPOLOGIES) {
+  test(`${name}: the facts shown for a block, a port and a wire are the document's`, async ({ page }) => {
+    const structure = readStructure(loadFixture(name))
+    const { blocks, connections } = structure.description
+    const find = (path: string) => blocks.find((record) => record.path === path)!
+    const chosen = CASES[name]
+    await page.goto(workbenchUrl(name))
+    await expect(scope(page)).toHaveAttribute('data-scope', 'root')
+    await expect(inspector(page)).toHaveText('Select a block, a port or a wire to see its facts.')
+
+    const block = find(chosen.block)
+    await body(page, block.path.split('/').at(-1)!).click(TITLE)
+    await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText(block.path.split('/').at(-1)!)
+    let view = await shown(page)
+    expect(view).toEqual(expected(structure, { kind: 'block', path: block.path }))
+    expect(view.subtitle).toBe(block.definition.qualname)
+    expect(value(view, 'Block', 'Path')).toBe(block.path)
+    expect(value(view, 'Block', 'Definition')).toBe(`${block.definition.module}.${block.definition.qualname}`)
+    expect(value(view, 'Context', 'n')).toBe(String(block.context!.n))
+    expect(value(view, 'Context', 'channels')).toBe(String(block.context!.channels))
+    expect(value(view, 'Context', 'dtype')).toBe(block.context!.dtype)
+    const declared = (kind: string) =>
+      block.declarations.filter((declaration) => declaration.kind === kind).map((declaration) => declaration.name)
+    for (const [title, kind] of Object.entries({
+      Params: 'Param',
+      Controls: 'Control',
+      Inputs: 'In',
+      Outputs: 'Out',
+      State: 'State',
+    })) {
+      const rows = view.groups.find((group) => group.title === title)?.facts ?? []
+      expect(rows.map((row) => row.label)).toEqual(declared(kind))
+      if (kind === 'In' || kind === 'Out') {
+        expect(rows.map((row) => row.note)).toEqual(declared(kind).map((port) => block.storage![port]))
+      }
+    }
+
+    const [path, portName] = chosen.port
+    const owner = find(path)
+    const declaration = owner.declarations.find((candidate) => candidate.name === portName)!
+    await port(page, path, portName).click()
+    await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText(portName)
+    view = await shown(page)
+    expect(view).toEqual(expected(structure, { kind: 'port', path, port: portName }))
+    expect(value(view, 'Port', 'Block')).toBe(path)
+    expect(value(view, 'Port', 'Direction')).toBe(declaration.kind === 'In' ? 'Input' : 'Output')
+    expect(value(view, 'Port', 'Dtype')).toBe((declaration.dtype as { value: string }).value)
+    const sizes = declaration.shape!.map((size) => (size as { value: number }).value)
+    expect(value(view, 'Port', 'Shape')).toBe(`(${sizes.join(', ')}${sizes.length === 1 ? ',' : ''})`)
+    expect(value(view, 'Port', 'Storage')).toBe(owner.storage![portName])
+    const rate = structure.rates.ports[path]?.[portName]
+    expect(value(view, 'Port', 'Rate')).toBe(rate && `${rate.rate_exact!.numerator.toLocaleString('en-US')} Hz`)
+
+    const [from, to] = chosen.wire
+    const index = connections.findIndex(({ source, destination }) => source.path === from && destination.path === to)
+    const connection = connections[index]!
+    const at = await onWire(page, `wire-${index}`)
+    await page.mouse.click(at.x, at.y)
+    await expect(inspector(page).getByRole('heading', { level: 2 })).toContainText('→')
+    view = await shown(page)
+    expect(view).toEqual(expected(structure, { kind: 'wire', id: `wire-${index}` }))
+    expect(value(view, 'Connection', 'Owner')).toBe(connection.owner)
+    expect(value(view, 'Connection', 'Source')).toBe(`${connection.source.path}.${connection.source.port}`)
+    expect(value(view, 'Connection', 'Destination')).toBe(
+      `${connection.destination.path}.${connection.destination.port}`,
+    )
+    const range = (channels: typeof connection.source.channels) =>
+      channels
+        ? `[${(channels.start as { value: number }).value}:${(channels.stop as { value: number }).value}]`
+        : 'all'
+    expect(value(view, 'Connection', 'Source channels')).toBe(range(connection.source.channels))
+    expect(value(view, 'Connection', 'Destination channels')).toBe(range(connection.destination.channels))
+    await expect(page.locator('.wb-wire.wb-selected path[data-wire]')).toHaveAttribute('data-wire', `wire-${index}`)
+  })
+}
+
+test('a press on a block selects it without opening it, and both ways in leave the selection alone', async ({
+  page,
+}) => {
+  await page.goto(url)
+  await expect(scope(page)).toHaveAttribute('data-scope', 'root')
+  await body(page, 'dut').click(TITLE)
+  await expect(body(page, 'dut')).toHaveAttribute('aria-current', 'true')
+  await expect(node(page, 'root/dut')).toContainClass('wb-selected')
+  await expect(page.locator('.wb-selected')).toHaveCount(1)
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('dut')
+  await expect(page).toHaveURL(url)
+  await expect(scope(page)).toHaveAttribute('data-scope', 'root')
+
+  // The inspector offers the same way in as the block's own control.
+  await inspector(page).getByRole('link', { name: 'Open dut' }).click()
+  await expect(scope(page)).toHaveAttribute('data-scope', 'root/dut')
+  await expect(page).toHaveURL(url + '#root/dut')
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('dut')
+  // The selected block is not drawn inside itself, and nothing else is marked for it.
+  await expect(page.locator('.wb-selected')).toHaveCount(0)
+  // It is already open, so there is no further way in to offer.
+  await expect(inspector(page).getByRole('link')).toHaveCount(0)
+  await page.goBack()
+  await expect(scope(page)).toHaveAttribute('data-scope', 'root')
+  await expect(body(page, 'dut')).toHaveAttribute('aria-current', 'true')
+  await expect(inspector(page).getByRole('link', { name: 'Open dut' })).toBeVisible()
+
+  await body(page, 'stim').click(TITLE)
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim')
+  await expect(inspector(page).getByRole('link')).toHaveCount(0)
+  await enter(page, 'dut').click()
+  await expect(scope(page)).toHaveAttribute('data-scope', 'root/dut')
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim')
+  await page.reload()
+  await expect(scope(page)).toHaveAttribute('data-scope', 'root/dut')
+  await expect(inspector(page)).toHaveText('Select a block, a port or a wire to see its facts.')
+})
+
+test("a port is one item on its block and at the edge of its block's own diagram", async ({ page }) => {
+  await page.goto(url)
+  await port(page, 'root/dut', 'bands').click()
+  await expect(port(page, 'root/dut', 'bands')).toHaveAttribute('aria-current', 'true')
+  await expect(body(page, 'dut')).toHaveAttribute('aria-current', 'false')
+  await expect(subtitle(page)).toHaveText('Output of dut')
+  await enter(page, 'dut').click()
+  await expect(scope(page)).toHaveAttribute('data-scope', 'root/dut')
+  const edge = page.locator('[data-kind="output"]')
+  await expect(edge).toContainClass('wb-selected')
+  await expect(edge.getByRole('button')).toHaveAccessibleName('Inspect port root/dut.bands')
+  await expect(port(page, 'root/dut', 'bands')).toHaveAttribute('aria-current', 'true')
+  await expect(page.locator('.wb-selected')).toHaveCount(1)
+
+  // The other edge is the same block's input, selected from here.
+  await page.locator('[data-kind="input"]').getByRole('button').click()
+  await expect(subtitle(page)).toHaveText('Input of dut')
+  await expect(edge).not.toContainClass('wb-selected')
+  await page.goBack()
+  await expect(scope(page)).toHaveAttribute('data-scope', 'root')
+  await expect(port(page, 'root/dut', 'x')).toHaveAttribute('aria-current', 'true')
+  await expect(port(page, 'root/scope_in', 'x')).toHaveAttribute('aria-current', 'false')
+})
+
+test("a wire's label selects it too, and a wire that is not drawn stays selected", async ({ page }) => {
+  const structure = readStructure(loadFixture('ddc'))
+  const index = structure.description.connections.findIndex(
+    ({ source, destination }) => source.path === 'root/dut' && destination.path === 'root/scope2',
+  )
+  await page.goto(url)
+  const label = await centre(page.locator(`[data-label="wire-${index}"]`))
+  await page.mouse.click(label.x, label.y)
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('dut.bands → scope2.x')
+  await expect(page.locator('.wb-wire.wb-selected')).toHaveCount(1)
+  await expect(page.locator('.wb-wire.wb-selected [data-label]')).toHaveText('[4:6]')
+  // Three wires leave `bands` along one stretch. The selected one must be the one on top there.
+  const stacking = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('path[data-source-port="bands"]')].map((route) => ({
+        selected: route.closest('.wb-wire')!.classList.contains('wb-selected'),
+        level: Number(getComputedStyle(route.closest('svg')!).zIndex),
+      })),
+    )
+  const above = (wires: Awaited<ReturnType<typeof stacking>>) => {
+    const top = wires.find((wire) => wire.selected)!.level
+    return wires.filter((wire) => !wire.selected).every((wire) => wire.level < top)
+  }
+  expect(await stacking()).toHaveLength(3)
+  expect(above(await stacking())).toBe(true)
+  // The first of the three is drawn first, under the other two, until it is selected.
+  const first = await centre(page.locator('[data-label]').first())
+  await page.mouse.click(first.x, first.y)
+  await expect(page.locator('.wb-wire.wb-selected [data-label]')).toHaveText('[0:2]')
+  expect(above(await stacking())).toBe(true)
+  await page.mouse.click(label.x, label.y)
+  await expect(page.locator('.wb-wire.wb-selected [data-label]')).toHaveText('[4:6]')
+  await enter(page, 'dut').click()
+  await expect(scope(page)).toHaveAttribute('data-scope', 'root/dut')
+  await expect(page.locator('.wb-wire.wb-selected')).toHaveCount(0)
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('dut.bands → scope2.x')
+})
+
+test('selecting leaves the pan and zoom the reader chose, and a fitted diagram stays fitted', async ({ page }) => {
+  await page.goto(url)
+  await expect(scope(page)).toHaveAttribute('data-scope', 'root')
+  const fitted = await viewport(page)
+  const width = () => page.getByRole('main').evaluate((main) => main.clientWidth)
+  const before = await width()
+  await body(page, 'dut').click(TITLE)
+  await port(page, 'root/check', 'psd1').click()
+  await page.keyboard.press('Escape')
+  expect(await viewport(page)).toBe(fitted)
+  expect(await width()).toBe(before)
+  // Still following the window, as a diagram nobody has moved does.
+  await page.setViewportSize({ width: 1100, height: 700 })
+  await expect.poll(() => viewport(page)).not.toBe(fitted)
+  for (const drawn of await page.locator('[data-node]').all()) await expect(drawn).toBeInViewport({ ratio: 0.99 })
+
+  await page.getByRole('button', { name: /zoom in/i }).click()
+  await expect.poll(() => viewport(page)).toContain('scale(1.')
+  await page.mouse.move(40, 120)
+  await page.mouse.down()
+  await page.mouse.move(100, 170, { steps: 4 })
+  await page.mouse.up()
+  const chosen = await viewport(page)
+  await settled(page)
+  await body(page, 'scope0').click(TITLE)
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('scope0')
+  await port(page, 'root/scope0', 'psd').click()
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('psd')
+  const at = await onWire(page, 'wire-0')
+  await page.mouse.click(at.x, at.y)
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim.y → dut.x')
+  await inspector(page).getByRole('button', { name: 'Clear the selection' }).click()
+  await expect(inspector(page)).toHaveText('Select a block, a port or a wire to see its facts.')
+  expect(await viewport(page)).toBe(chosen)
+})
+
+test('a drag that starts on a block, a port, a wire or its label pans and selects nothing', async ({ page }) => {
+  await page.goto(url)
+  await expect(scope(page)).toHaveAttribute('data-scope', 'root')
+  const title = async (name: string) => {
+    const { x, y } = (await body(page, name).boundingBox())!
+    return { x: x + TITLE.position.x, y: y + TITLE.position.y }
+  }
+  const starts = [
+    () => title('scope1'),
+    () => centre(port(page, 'root/check', 'psd1')),
+    () => onWire(page, 'wire-0'),
+    () => centre(page.locator('[data-label]').first()),
+  ]
+  for (const start of starts) {
+    const from = await start()
+    const before = await viewport(page)
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    await page.mouse.move(from.x + 24, from.y + 18, { steps: 6 })
+    await page.mouse.up()
+    await expect.poll(() => viewport(page)).not.toBe(before)
+    await expect(page.locator('.wb-selected')).toHaveCount(0)
+    await settled(page)
+  }
+  await expect(inspector(page)).toHaveText('Select a block, a port or a wire to see its facts.')
+  // The same press without the drag selects.
+  const press = await starts[0]!()
+  await page.mouse.click(press.x, press.y)
+  await expect(body(page, 'scope1')).toHaveAttribute('aria-current', 'true')
+})
+
+test('a press on the empty canvas lets go of the selection, and a drag across it does not', async ({ page }) => {
+  await page.goto(url)
+  await body(page, 'check').click(TITLE)
+  await expect(body(page, 'check')).toHaveAttribute('aria-current', 'true')
+  const before = await viewport(page)
+  await page.mouse.move(60, 150)
+  await page.mouse.down()
+  await page.mouse.move(90, 170, { steps: 4 })
+  await page.mouse.up()
+  await expect.poll(() => viewport(page)).not.toBe(before)
+  await expect(body(page, 'check')).toHaveAttribute('aria-current', 'true')
+  await settled(page)
+  await page.mouse.click(60, 150)
+  await expect(body(page, 'check')).toHaveAttribute('aria-current', 'false')
+  await expect(inspector(page)).toHaveText('Select a block, a port or a wire to see its facts.')
+})
+
+test('the keyboard selects a block, then reaches its ports and their connections in the inspector', async ({
+  page,
+}) => {
+  await page.goto(url)
+  await expect(scope(page)).toHaveAttribute('data-scope', 'root')
+  // Ports are not tab stops in the diagram. A block's body comes before its way in.
+  await body(page, 'stim').focus()
+  await page.keyboard.press('Tab')
+  await expect(body(page, 'dut')).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(enter(page, 'dut')).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await page.keyboard.press('Enter')
+  await expect(body(page, 'dut')).toHaveAttribute('aria-current', 'true')
+  await expect(scope(page)).toHaveAttribute('data-scope', 'root')
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('dut')
+  await expect(body(page, 'dut')).toBeFocused()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  await expect(body(page, 'scope_in')).toBeFocused()
+  await page.keyboard.press('Space')
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('scope_in')
+
+  const row = inspector(page).getByRole('region', { name: 'Inputs' }).getByRole('button', { name: '<f8 (2, 4096)' })
+  await expect(row).toHaveAttribute('title', 'Inspect port root/scope_in.x')
+  await row.focus()
+  await page.keyboard.press('Enter')
+  await expect(subtitle(page)).toHaveText('Input of scope_in')
+  await expect(port(page, 'root/scope_in', 'x')).toHaveAttribute('aria-current', 'true')
+  // The pressed row is gone. Focus moves to the new title and not back to the top of the page.
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(inspector(page).getByRole('button', { name: 'Clear the selection' })).toBeFocused()
+  await inspector(page).getByRole('button', { name: 'root/stim.y' }).press('Enter')
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim.y → scope_in.x')
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toBeFocused()
+  await expect(page.locator('.wb-wire.wb-selected')).toHaveCount(1)
+  // A wire names the block that owns it, which is how the root itself is reached.
+  await inspector(page).getByRole('button', { name: 'root', exact: true }).press('Enter')
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('root')
+  await expect(subtitle(page)).toHaveText('Testbench')
+  // Each selection is also spoken, from a region that was there before the first one.
+  await expect(inspector(page).locator('[aria-live="polite"]')).toHaveText('root, Testbench')
+  await inspector(page).getByRole('button', { name: 'Clear the selection' }).press('Enter')
+  await expect(inspector(page)).toHaveText('Select a block, a port or a wire to see its facts.')
+  await expect(inspector(page).locator('[aria-live="polite"]')).toHaveText('')
+  await expect(inspector(page).locator('.wb-inspector')).toBeFocused()
+  // A selection made in the diagram leaves focus on the block that was pressed.
+  await body(page, 'stim').focus()
+  await page.keyboard.press('Enter')
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim')
+  await expect(body(page, 'stim')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(inspector(page)).toHaveText('Select a block, a port or a wire to see its facts.')
+  await expect(body(page, 'stim')).toBeFocused()
+})
+
+test('unresolved facts show on the block, the port and the wire they apply to', async ({ page }) => {
+  const structure = readStructure(loadFixture('ddc'))
+  structure.description.unresolved = [
+    { path: 'root', declaration: null, fact: 'channels', reason: 'Bounds await setup.' },
+    { path: 'root/dut', declaration: 'freqs', fact: 'value_type', reason: 'The annotation is opaque.' },
+    { path: 'root/dut', declaration: 'bands', fact: 'shape', reason: 'N is not known yet.' },
+  ]
+  await page.route('**/structure.json', (route) => route.fulfill({ json: structure }))
+  await page.goto(url)
+  const open = inspector(page).getByRole('region', { name: 'Unresolved' })
+  await body(page, 'dut').click(TITLE)
+  await expect(open.locator('.wb-fact')).toHaveText([
+    'value_type of freqs' + 'The annotation is opaque.',
+    'shape of bands' + 'N is not known yet.',
+  ])
+  await port(page, 'root/dut', 'bands').click()
+  await expect(open.locator('.wb-fact')).toHaveText(['shape of bands' + 'N is not known yet.'])
+  await port(page, 'root/dut', 'x').click()
+  await expect(subtitle(page)).toHaveText('Input of dut')
+  await expect(open).toHaveCount(0)
+  const at = await onWire(page, 'wire-0')
+  await page.mouse.click(at.x, at.y)
+  await expect(open.locator('.wb-fact')).toHaveText(['channels' + 'Bounds await setup.'])
+  await body(page, 'stim').click(TITLE)
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim')
+  await expect(open).toHaveCount(0)
+})
+
+test('a record that cannot be read is reported, and the selection stays as it was', async ({ page }) => {
+  const structure = readStructure(loadFixture('ddc'))
+  const dut = structure.description.blocks.find((record) => record.path === 'root/dut')!
+  // Cast to a shape: no list of sizes holds null, and the document's own checks do not look this deep.
+  dut.declarations.find((declaration) => declaration.name === 'bands')!.shape = [null] as unknown as []
+  await page.route('**/structure.json', (route) => route.fulfill({ json: structure }))
+  await page.goto(url)
+  await body(page, 'stim').click(TITLE)
+  await expect(body(page, 'stim')).toHaveAttribute('aria-current', 'true')
+  await body(page, 'dut').click(TITLE)
+  await expect(page.getByRole('alert')).toContainText("The description's record of the selected item cannot be read.")
+  await expect(page.getByRole('main')).toBeHidden()
+  // Opening a scope brings the views back.
+  await page.goto(url + '#root/dut')
+  await expect(scope(page)).toHaveAttribute('data-scope', 'root/dut')
+  await page.goBack()
+  await expect(scope(page)).toHaveAttribute('data-scope', 'root')
+  // What was selected before the unreadable record still is.
+  await expect(body(page, 'stim')).toHaveAttribute('aria-current', 'true')
+  await expect(body(page, 'dut')).toHaveAttribute('aria-current', 'false')
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim')
+})
+
+test('a standalone leaf is selected like any block and has no way in', async ({ page }) => {
+  const structure = readStructure(loadFixture('time-domain'))
+  const tone = structure.description.blocks.find((record) => record.path === 'root/tone')!
+  structure.description.blocks = [{ ...tone, path: 'root' }]
+  structure.description.connections = []
+  structure.rates.ports = { root: structure.rates.ports['root/tone']! }
+  await page.route('**/structure.json', (route) => route.fulfill({ json: structure }))
+  await page.goto(workbenchUrl('time-domain'))
+  await body(page, 'root').click(TITLE)
+  expect(await shown(page)).toEqual(expected(structure, { kind: 'block', path: 'root' }))
+  await expect(inspector(page).getByRole('link')).toHaveCount(0)
+  await port(page, 'root', 'y').click()
+  expect(await shown(page)).toEqual(expected(structure, { kind: 'port', path: 'root', port: 'y' }))
+  await expect(subtitle(page)).toHaveText('Output of root')
+})
+
+test('in a narrow window the inspector takes the foot of the page only while something is selected', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 412, height: 839 })
+  await page.goto(url)
+  await expect(scope(page)).toHaveAttribute('data-scope', 'root')
+  await expect(inspector(page)).toBeHidden()
+  const height = () => page.getByRole('main').evaluate((main) => main.clientHeight)
+  const whole = await height()
+  await body(page, 'dut').click(TITLE)
+  await expect(inspector(page)).toBeVisible()
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('dut')
+  const panel = (await inspector(page).boundingBox())!
+  expect(panel.y + panel.height).toBeCloseTo(839, 0)
+  expect(panel.height).toBeLessThanOrEqual(whole * 0.45 + 1)
+  expect(await height()).toBeLessThan(whole)
+  // The diagram keeps to the room that is left and shows all of the scope in it.
+  for (const drawn of await page.locator('[data-node]').all()) await expect(drawn).toBeInViewport({ ratio: 0.99 })
+  const main = (await page.getByRole('main').boundingBox())!
+  expect(main.y + main.height).toBeLessThanOrEqual(panel.y)
+  await expect(body(page, 'dut')).toHaveAttribute('aria-current', 'true')
+  await inspector(page).getByRole('button', { name: 'Clear the selection' }).click()
+  await expect(inspector(page)).toBeHidden()
+  expect(await height()).toBe(whole)
+})
+
+test('a double click selects once, wherever the second click falls', async ({ page }) => {
+  // In a narrow window the first click moves the diagram, so the second meets something else.
+  await page.setViewportSize({ width: 412, height: 839 })
+  await page.goto(url)
+  await expect(scope(page)).toHaveAttribute('data-scope', 'root')
+  const at = await centre(body(page, 'stim'))
+  const fitted = await viewport(page)
+  await page.mouse.click(at.x, at.y)
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim')
+  await expect.poll(() => viewport(page)).not.toBe(fitted)
+  expect(await under(page, at)).toContain('react-flow__pane')
+  await page.mouse.down({ clickCount: 2 })
+  await page.mouse.up({ clickCount: 2 })
+  // Long enough for a second click that did count to have cleared the selection.
+  await page.waitForTimeout(300)
+  await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim')
+  await expect(body(page, 'stim')).toHaveAttribute('aria-current', 'true')
+  // A click of its own, later, does clear it.
+  await page.mouse.click(at.x, at.y)
+  await expect(inspector(page)).toBeHidden()
+})
+
+test.describe('by touch', () => {
+  test.use({ hasTouch: true })
+
+  async function tap(session: CDPSession, { x, y }: { x: number; y: number }, seconds: number) {
+    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }], timestamp: seconds })
+    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], timestamp: seconds + 0.03 })
+  }
+
+  test('a tap selects a block, a port and a wire, a drag from a block pans, and a tap on the canvas clears', async ({
+    page,
+  }) => {
+    const session = await page.context().newCDPSession(page)
+    await page.goto(url)
+    await expect(scope(page)).toHaveAttribute('data-scope', 'root')
+    await body(page, 'dut').tap(TITLE)
+    await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('dut')
+    await port(page, 'root/dut', 'bands').tap()
+    await expect(subtitle(page)).toHaveText('Output of dut')
+    const wire = await onWire(page, 'wire-0')
+    await page.touchscreen.tap(wire.x, wire.y)
+    await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim.y → dut.x')
+
+    const corner = (await body(page, 'scope1').boundingBox())!
+    const from = { x: corner.x + TITLE.position.x, y: corner.y + TITLE.position.y }
+    const before = await viewport(page)
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', points: { x: number; y: number }[]) =>
+      session.send('Input.dispatchTouchEvent', { type, touchPoints: points })
+    await touch('touchStart', [from])
+    for (let step = 1; step <= 6; step++) await touch('touchMove', [{ x: from.x + 8 * step, y: from.y + 10 * step }])
+    await touch('touchEnd', [])
+    await expect.poll(() => viewport(page)).not.toBe(before)
+    await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim.y → dut.x')
+
+    // The inspector's way in does not depend on how small the block is drawn.
+    await body(page, 'dut').tap(TITLE)
+    await inspector(page).getByRole('link', { name: 'Open dut' }).tap()
+    await expect(scope(page)).toHaveAttribute('data-scope', 'root/dut')
+    await page.goBack()
+    await expect(scope(page)).toHaveAttribute('data-scope', 'root')
+    await page.touchscreen.tap(30, 150)
+    await expect(inspector(page)).toHaveText('Select a block, a port or a wire to see its facts.')
+  })
+
+  test('a double tap in a narrow window selects once', async ({ page }) => {
+    await page.setViewportSize({ width: 412, height: 839 })
+    const session = await page.context().newCDPSession(page)
+    await page.goto(url)
+    await expect(scope(page)).toHaveAttribute('data-scope', 'root')
+    const at = await centre(body(page, 'stim'))
+    const fitted = await viewport(page)
+    const now = Date.now() / 1000
+    await tap(session, at, now)
+    await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim')
+    await expect.poll(() => viewport(page)).not.toBe(fitted)
+    expect(await under(page, at)).toContain('react-flow__pane')
+    await tap(session, at, now + 0.15)
+    // Long enough for a second tap that did count to have cleared or replaced the selection.
+    await page.waitForTimeout(300)
+    await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim')
+    await expect(body(page, 'stim')).toHaveAttribute('aria-current', 'true')
+  })
+})
+
+test.describe('in a foreign frame', () => {
+  const open = async (page: Page, mode?: 'inert') => {
+    await page.goto(HARNESS)
+    await page.evaluate(([structure, mode]) => window.harness.open(structure, undefined, mode), [
+      loadFixture('ddc'),
+      mode,
+    ] as const)
+    const frame = page.frames().find((candidate) => candidate.url().endsWith('frame.html'))!
+    await expect(frame.locator('[data-node]')).toHaveCount(7)
+    return frame
+  }
+
+  test('intents and selections cross as copies, and a selection moves nothing', async ({ page }) => {
+    const frame = await open(page)
+    await frame.getByRole('button', { name: /zoom in/i }).click()
+    await expect.poll(() => viewport(frame)).toContain('scale(1.')
+    await page.mouse.move(40, 60)
+    await page.mouse.down()
+    await page.mouse.move(90, 110, { steps: 4 })
+    await page.mouse.up()
+    const chosen = await viewport(frame)
+    await settled(frame)
+
+    await body(frame, 'dut').click(TITLE)
+    await expect(body(frame, 'dut')).toHaveAttribute('aria-current', 'true')
+    await port(frame, 'root/dut', 'bands').click()
+    await expect(port(frame, 'root/dut', 'bands')).toHaveAttribute('aria-current', 'true')
+    await expect(body(frame, 'dut')).toHaveAttribute('aria-current', 'false')
+    const at = await onWire(frame, 'wire-0')
+    await page.mouse.click(at.x, at.y)
+    await expect(frame.locator('.wb-wire.wb-selected path[data-wire]')).toHaveAttribute('data-wire', 'wire-0')
+    // Exactly the names, as plain values that survived a copy into the parent page.
+    expect(await page.evaluate(() => window.harness.intents())).toEqual([
+      { type: 'select', item: { kind: 'block', path: 'root/dut' } },
+      { type: 'select', item: { kind: 'port', path: 'root/dut', port: 'bands' } },
+      { type: 'select', item: { kind: 'wire', id: 'wire-0' } },
+    ])
+    expect(await page.evaluate(() => window.harness.selection())).toEqual({ kind: 'wire', id: 'wire-0' })
+    expect(await viewport(frame)).toBe(chosen)
+
+    // Another view of the same workspace selects. This one marks it and stays where it is.
+    await page.evaluate(() => window.harness.select({ kind: 'block', path: 'root/check' }))
+    await expect(body(frame, 'check')).toHaveAttribute('aria-current', 'true')
+    await expect(frame.locator('.wb-selected')).toHaveCount(1)
+    await page.evaluate(() => window.harness.select({ kind: 'block', path: 'root/dut/ddc1/fir' }))
+    await expect(frame.locator('.wb-selected')).toHaveCount(0)
+    expect(await viewport(frame)).toBe(chosen)
+
+    // Rebuilt in another frame from copies, the view marks the same selection.
+    await page.evaluate(() => window.harness.select({ kind: 'port', path: 'root/stim', port: 'y' }))
+    expect(await page.evaluate(() => window.harness.rebuild())).toBe(0)
+    const rebuilt = page
+      .frames()
+      .find((candidate) => candidate.url().endsWith('frame.html') && !candidate.isDetached())!
+    await expect(port(rebuilt, 'root/stim', 'y')).toHaveAttribute('aria-current', 'true')
+    await rebuilt.locator('.react-flow__pane').click({ position: { x: 30, y: 30 } })
+    await expect(rebuilt.locator('.wb-selected')).toHaveCount(0)
+    expect(await page.evaluate(() => window.harness.selection())).toBeNull()
+  })
+
+  test('a diagram that is given no way to send only shows its drawing', async ({ page }) => {
+    const frame = await open(page, 'inert')
+    await expect(frame.getByRole('button', { name: /Inspect/ })).toHaveCount(0)
+    await expect(frame.locator('[data-hit]')).toHaveCount(0)
+    await expect(frame.locator('span.wb-port-name')).toHaveCount(15)
+    await expect(frame.getByRole('link')).toHaveCount(1) // React Flow's attribution
+    await page.evaluate(() => window.harness.select({ kind: 'block', path: 'root/dut' }))
+    await expect(node(frame, 'root/dut')).toContainClass('wb-selected')
+    await frame.locator('[data-node="root/dut"]').click({ force: true })
+    expect(await page.evaluate(() => window.harness.intents())).toHaveLength(1)
+  })
+})

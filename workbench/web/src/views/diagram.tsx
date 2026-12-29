@@ -1,10 +1,22 @@
 // The diagram view. It draws a finished drawing with React Flow and lets the reader
-// follow links, pan, zoom and fit. Nothing in it can move a block or change a connection.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+// follow links, pan, zoom and fit, and ask for a block, a port or a wire to be selected.
+// Nothing in it can move a block or change a connection.
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FocusEvent,
+} from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   ControlButton,
   Controls,
+  EdgeLabelRenderer,
   getViewportForBounds,
   Handle,
   Position,
@@ -18,7 +30,8 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import './diagram.css'
-import type { Drawing, DrawnNode, DrawnWire } from '../layout/drawing'
+import { sameItem, type Intent, type Selection } from '../core/workspace'
+import type { Drawing, DrawnNode, DrawnWire, GraphPort } from '../layout/drawing'
 import { BLOCK, FONTS, LABEL } from '../layout/metrics'
 import { panToShow, showsNode, type Viewport } from '../layout/viewport'
 import type { View, ViewHost } from './host'
@@ -28,6 +41,16 @@ interface Navigation {
   linkTo: (scope: string) => string | null
   viewports: Map<string, Viewport>
 }
+
+/** What the reader may ask for and what the workspace has answered, for every node and wire. */
+interface Interaction {
+  scope: string
+  selection: Selection | null
+  /** Absent in a diagram that only shows a drawing. Nothing in it can then be selected. */
+  send: ((intent: Intent) => void) | undefined
+}
+
+const InteractionContext = createContext<Interaction>({ scope: '', selection: null, send: undefined })
 
 type DiagramNode = Node<{ node: DrawnNode; href: string | null }, 'node'>
 type DiagramWire = Edge<{ wire: DrawnWire }, 'wire'>
@@ -54,8 +77,27 @@ function fitDrawing(drawing: Drawing, container: HTMLElement) {
   )
 }
 
-/** Room for a link's focus ring between a block brought into view and the edge. */
+// A selection can change the layout around the diagram, so the second click of a double
+// click may fall on something else. One gesture asks once. A key press counts no clicks.
+const once = (ask: () => void) => (event: { detail: number }) => {
+  if (event.detail <= 1) ask()
+}
+
+/** Room for a focus ring between a block brought into view and the edge. */
 const RING = 8
+
+// Tab also reaches a block that was panned out of sight. Show it before Enter can act
+// on it. A press has no such need, and its block must not move under it.
+function useReveal(node: DrawnNode) {
+  const flow = useReactFlow()
+  return (event: FocusEvent<HTMLElement>) => {
+    if (!event.currentTarget.matches(':focus-visible')) return
+    const { width, height, left, bottom } = frame(event.currentTarget.closest('.wb-diagram')!)
+    const clear = { x: left, y: 0, width: width - left, height: height - bottom }
+    const shown = panToShow(node, flow.getViewport(), clear, RING)
+    if (shown) void flow.setViewport(shown)
+  }
+}
 
 // The layout measured text in these fonts and sizes. Drawing with the same values
 // is what keeps every name inside the box that was reserved for it.
@@ -67,18 +109,40 @@ const METRICS = {
   '--block-padding': `${BLOCK.padding}px`,
 } as CSSProperties
 
+// No control in a node takes part in panning: a drag that starts on one moves the
+// diagram, and the library withholds the click that would otherwise follow the drag.
 function NodeBox({ data: { node, href } }: NodeProps<DiagramNode>) {
+  const { scope, selection, send } = useContext(InteractionContext)
+  const reveal = useReveal(node)
+  // A node that is not a block stands for one of the scope's own ports.
+  const item: Selection =
+    node.kind === 'block' ? { kind: 'block', path: node.id } : { kind: 'port', path: scope, port: node.title }
+  const selected = sameItem(selection, item)
+  const marks = `${node.composite ? ' wb-composite' : ''}${selected ? ' wb-selected' : ''}`
   return (
     <div
-      className={`wb-node wb-${node.kind}${node.composite ? ' wb-composite' : ''}`}
+      className={`wb-node wb-${node.kind}${marks}`}
       data-node={node.id}
       data-kind={node.kind}
       style={{ width: node.width, height: node.height }}
     >
+      {send && (
+        <button
+          type="button"
+          className="wb-body"
+          // A port is named with its block, as several blocks have a port called `x`.
+          aria-label={item.kind === 'block' ? `Inspect ${node.title}` : `Inspect port ${item.path}.${item.port}`}
+          // A selected item is the current one of its diagram. It is no toggle: pressing it again keeps it.
+          aria-current={selected}
+          onClick={once(() => send({ type: 'select', item }))}
+          onFocus={reveal}
+        />
+      )}
       <div className="wb-title">{node.title}</div>
       {node.kind === 'block' && <div className="wb-subtitle">{node.subtitle}</div>}
       {node.ports.map((port) => (
         <div key={port.name}>
+          {node.kind === 'block' && <PortName path={node.id} port={port} />}
           <Handle
             id={port.name}
             type={port.side === 'in' ? 'target' : 'source'}
@@ -88,22 +152,50 @@ function NodeBox({ data: { node, href } }: NodeProps<DiagramNode>) {
             data-port={port.name}
             style={{ top: port.y }}
           />
-          {node.kind === 'block' && (
-            <span className={`wb-port-name wb-${port.side}`} style={{ top: port.y }}>
-              {port.name}
-            </span>
-          )}
         </div>
       ))}
-      {href && <OpenLink node={node} href={href} />}
+      {href && <OpenLink node={node} href={href} reveal={reveal} />}
     </div>
   )
 }
 
-// The link takes no part in panning: a drag that starts on it moves the diagram, and
-// the library withholds the click that would otherwise follow the drag.
-function OpenLink({ node, href }: { node: DrawnNode; href: string }) {
-  const flow = useReactFlow()
+// The name and the dot beside it are one target. Ports are not tab stops: a block's
+// ports are listed in the inspector, where the keyboard reaches each of them.
+function PortName({ path, port }: { path: string; port: GraphPort }) {
+  const { selection, send } = useContext(InteractionContext)
+  const item: Selection = { kind: 'port', path, port: port.name }
+  const selected = sameItem(selection, item)
+  const className = `wb-port-name wb-${port.side}${selected ? ' wb-selected' : ''}`
+  if (!send) {
+    return (
+      <span className={className} style={{ top: port.y }}>
+        {port.name}
+      </span>
+    )
+  }
+  return (
+    <button
+      type="button"
+      tabIndex={-1}
+      className={className}
+      style={{ top: port.y }}
+      aria-label={`Inspect port ${path}.${port.name}`}
+      aria-current={selected}
+      onClick={once(() => send({ type: 'select', item }))}
+    >
+      {port.name}
+    </button>
+  )
+}
+
+interface OpenLinkProps {
+  node: DrawnNode
+  href: string
+  reveal: (event: FocusEvent<HTMLElement>) => void
+}
+
+// Entering has its own control, so the rest of the block is free to be selected.
+function OpenLink({ node, href, reveal }: OpenLinkProps) {
   return (
     <a
       className="wb-open"
@@ -116,15 +208,7 @@ function OpenLink({ node, href }: { node: DrawnNode; href: string }) {
         // under the pointer. One gesture opens one level.
         if (event.detail > 1) event.preventDefault()
       }}
-      onFocus={(event) => {
-        // Tab also reaches a block that was panned out of sight. Show it before Enter
-        // can act on it. A press has no such need, and its block must not move under it.
-        if (!event.currentTarget.matches(':focus-visible')) return
-        const { width, height, left, bottom } = frame(event.currentTarget.closest('.wb-diagram')!)
-        const clear = { x: left, y: 0, width: width - left, height: height - bottom }
-        const shown = panToShow(node, flow.getViewport(), clear, RING)
-        if (shown) void flow.setViewport(shown)
-      }}
+      onFocus={reveal}
     >
       <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
         <path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.8" />
@@ -136,13 +220,16 @@ function OpenLink({ node, href }: { node: DrawnNode; href: string }) {
 // The route comes from the layout. React Flow's own endpoint estimate is not used.
 // Wires carry no arrowheads: a signal always leaves a right edge and enters a left edge.
 function WirePath({ data }: EdgeProps<DiagramWire>) {
+  const { selection, send } = useContext(InteractionContext)
   if (!data) return null
   const { wire } = data
   const { label } = wire
+  const route = wirePath(wire.points)
+  const item: Selection = { kind: 'wire', id: wire.id }
   return (
-    <g className="wb-wire">
+    <g className={`wb-wire${sameItem(selection, item) ? ' wb-selected' : ''}`}>
       <path
-        d={wirePath(wire.points)}
+        d={route}
         data-wire={wire.id}
         data-source-node={wire.source.node}
         data-source-port={wire.source.port}
@@ -160,6 +247,17 @@ function WirePath({ data }: EdgeProps<DiagramWire>) {
           </text>
         </g>
       )}
+      {/* A line 1.5 px wide is too thin to press, so a wider copy of the route and of
+          the label takes the press. React Flow lets no drag that starts inside an edge
+          pan the diagram. Its label layer has no such rule and lies under the nodes. */}
+      {send && (
+        <EdgeLabelRenderer>
+          <svg className="wb-wire-hit" data-hit={wire.id} onClick={once(() => send({ type: 'select', item }))}>
+            <path d={route} />
+            {label && <rect x={label.x} y={label.y} width={label.width} height={label.height} rx={LABEL.height / 2} />}
+          </svg>
+        </EdgeLabelRenderer>
+      )}
     </g>
   )
 }
@@ -171,9 +269,11 @@ interface DiagramProps {
   host: ViewHost
   drawing: Drawing
   navigation: Navigation | undefined
+  selection: Selection | null
+  send: Interaction['send']
 }
 
-function Diagram({ host, drawing, navigation }: DiagramProps) {
+function Diagram({ host, drawing, navigation, selection, send }: DiagramProps) {
   const [flow, setFlow] = useState<ReactFlowInstance<DiagramNode, DiagramWire> | null>(null)
   const [fit, setFit] = useState(() => fitDrawing(drawing, host.container))
   // A remembered view is the reader's choice until it would show an empty canvas, as
@@ -218,6 +318,9 @@ function Diagram({ host, drawing, navigation }: DiagramProps) {
       })),
     [drawing, navigation],
   )
+  // Wires from one port share their first stretch, and the last one drawn covers the
+  // others there. The selected wire goes on top so its mark shows from end to end.
+  const raised = selection?.kind === 'wire' ? selection.id : null
   const edges = useMemo(
     () =>
       drawing.wires.map((wire): DiagramWire => ({
@@ -227,83 +330,129 @@ function Diagram({ host, drawing, navigation }: DiagramProps) {
         sourceHandle: wire.source.port,
         target: wire.destination.node,
         targetHandle: wire.destination.port,
+        zIndex: wire.id === raised ? 1 : 0,
         data: { wire },
       })),
-    [drawing],
+    [drawing, raised],
   )
+  // The selection reaches nodes and wires beside the geometry, not through it, so a
+  // new selection leaves every position and the reader's pan and zoom alone.
+  const interaction = useMemo(() => ({ scope: drawing.scope, selection, send }), [drawing.scope, selection, send])
 
   return (
     <div className="wb-diagram" style={METRICS} data-scope={drawing.scope}>
-      <ReactFlow<DiagramNode, DiagramWire>
-        nodes={nodes}
-        edges={edges}
-        nodeTypes={nodeTypes}
-        edgeTypes={edgeTypes}
-        defaultViewport={saved ?? fit}
-        onInit={setFlow}
-        onMoveStart={(event) => {
-          // Only a gesture carries an event. The view's own fits do not.
-          if (event) following.current = false
-        }}
-        minZoom={Math.min(0.1, fit.zoom, saved?.zoom ?? 1)}
-        maxZoom={2}
-        nodesDraggable={false}
-        nodesConnectable={false}
-        nodesFocusable={false}
-        edgesFocusable={false}
-        edgesReconnectable={false}
-        elementsSelectable={false}
-        deleteKeyCode={null}
-        selectionKeyCode={null}
-        multiSelectionKeyCode={null}
-        zoomOnDoubleClick={false}
-        aria-label={`Diagram of ${drawing.scope}`}
-      >
-        <Controls
-          showInteractive={false}
-          showFitView={false}
-          // The zoom buttons are the reader's choice too, though they send no gesture.
-          onZoomIn={() => {
-            following.current = false
+      <InteractionContext value={interaction}>
+        <ReactFlow<DiagramNode, DiagramWire>
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
+          defaultViewport={saved ?? fit}
+          onInit={setFlow}
+          onMoveStart={(event) => {
+            // Only a gesture carries an event. The view's own fits do not.
+            if (event) following.current = false
           }}
-          onZoomOut={() => {
-            following.current = false
-          }}
+          // A press on the empty canvas lets go of the selection. A drag across it does not.
+          {...(send ? { onPaneClick: once(() => send({ type: 'clear' })) } : {})}
+          minZoom={Math.min(0.1, fit.zoom, saved?.zoom ?? 1)}
+          maxZoom={2}
+          nodesDraggable={false}
+          nodesConnectable={false}
+          nodesFocusable={false}
+          edgesFocusable={false}
+          edgesReconnectable={false}
+          elementsSelectable={false}
+          deleteKeyCode={null}
+          selectionKeyCode={null}
+          multiSelectionKeyCode={null}
+          zoomOnDoubleClick={false}
+          aria-label={`Diagram of ${drawing.scope}`}
         >
-          <ControlButton
-            title="Fit view"
-            aria-label="Fit view"
-            onClick={() => {
-              following.current = true
-              void flow?.setViewport(fit)
+          <Controls
+            showInteractive={false}
+            showFitView={false}
+            // The zoom buttons are the reader's choice too, though they send no gesture.
+            onZoomIn={() => {
+              following.current = false
+            }}
+            onZoomOut={() => {
+              following.current = false
             }}
           >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path
-                d="M1 6V1H6 M10 1H15V6 M15 10V15H10 M6 15H1V10"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-              />
-            </svg>
-          </ControlButton>
-        </Controls>
-      </ReactFlow>
+            <ControlButton
+              title="Fit view"
+              aria-label="Fit view"
+              onClick={() => {
+                following.current = true
+                void flow?.setViewport(fit)
+              }}
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path
+                  d="M1 6V1H6 M10 1H15V6 M15 10V15H10 M6 15H1V10"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                />
+              </svg>
+            </ControlButton>
+          </Controls>
+        </ReactFlow>
+      </InteractionContext>
     </div>
   )
 }
 
-/**
- * Supply a link builder when the host navigates scopes of a single snapshot. It
- * answers null for a scope that has no address, and that block gets no link.
- */
-export function mountDiagram(host: ViewHost, linkTo?: (scope: string) => string | null): View<Drawing> {
+export interface DiagramOptions {
+  /**
+   * Supply a link builder when the host navigates scopes of a single snapshot. It
+   * answers null for a scope that has no address, and that block gets no link.
+   */
+  linkTo?: (scope: string) => string | null
+  /**
+   * Receive what the reader asks for as plain data. Without it the diagram only
+   * shows its drawing, and nothing in it can be selected.
+   */
+  send?: (intent: Intent) => void
+}
+
+export interface DiagramView extends View<Drawing> {
+  /**
+   * Mark the item the workspace has selected, or nothing. The item need not be in
+   * the drawing. Geometry, pan and zoom stay as they are.
+   */
+  select(selection: Selection | null): void
+}
+
+export function mountDiagram(host: ViewHost, { linkTo, send }: DiagramOptions = {}): DiagramView {
   const root = createRoot(host.container)
   const navigation = linkTo && { linkTo, viewports: new Map<string, Viewport>() }
-  return {
+  let drawing: Drawing | undefined
+  let selection: Selection | null = null
+  const render = () => {
+    if (!drawing) return
     // Each scope initializes React Flow with its own viewport and node geometry.
-    update: (drawing) =>
-      root.render(<Diagram key={drawing.scope} host={host} drawing={drawing} navigation={navigation} />),
+    root.render(
+      <Diagram
+        key={drawing.scope}
+        host={host}
+        drawing={drawing}
+        navigation={navigation}
+        selection={selection}
+        send={send}
+      />,
+    )
+  }
+  return {
+    update: (next) => {
+      drawing = next
+      render()
+    },
+    select: (next) => {
+      selection = next
+      render()
+    },
     destroy: () => root.unmount(),
   }
 }

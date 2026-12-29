@@ -5,7 +5,10 @@ import { workbenchUrl } from './launchers'
 
 const url = workbenchUrl('ddc')
 const model = loadFixture('ddc')
-const open = (page: Page, name: string) => page.getByRole('link', { name: `Open ${name}`, exact: true })
+// The inspector offers the same link for a selected composite. These are the diagram's own.
+const open = (page: Page, name: string) =>
+  page.getByRole('main').getByRole('link', { name: `Open ${name}`, exact: true })
+const body = (page: Page, name: string) => page.getByRole('button', { name: `Inspect ${name}`, exact: true })
 const hierarchy = (page: Page) => page.getByRole('navigation', { name: 'Block hierarchy' })
 const viewport = (page: Page) => page.locator('.react-flow__viewport').evaluate((view) => view.style.transform)
 const centre = async (locator: Locator) => {
@@ -55,7 +58,7 @@ async function expectScope(page: Page, path: string) {
   await expect(diagram.locator('path[data-wire]')).toHaveCount(ownedConnections(model, path).length)
 }
 
-test('follow composite links and breadcrumbs in one snapshot, leaving leaf blocks and ports inert', async ({ page }) => {
+test('follow composite links and breadcrumbs in one snapshot, with no link on a leaf or a port', async ({ page }) => {
   let reads = 0
   page.on('request', (request) => {
     if (request.url().endsWith('/structure.json')) reads++
@@ -259,13 +262,37 @@ test('Tab brings a composite that was panned out of sight into view before Enter
   const blocks = page.locator('[data-kind="block"]')
   for (const node of await blocks.all()) await expect(node).not.toBeInViewport()
 
+  // Backwards from the controls, a block's way in comes before its body and brings the block back too.
+  // At the largest scale the zoom in button is disabled and takes no focus.
+  await page.getByRole('button', { name: /zoom out/i }).focus()
+  await page.keyboard.press('Shift+Tab')
+  await expect(body(page, 'port root/dut.bands')).toBeFocused()
+  await expect(page.locator('[data-kind="output"]')).toBeInViewport({ ratio: 1 })
+  // The output sits beside the middle block, so showing it left the top of that block cut off.
+  await page.keyboard.press('Shift+Tab')
+  await page.keyboard.press('Shift+Tab')
+  await expect(body(page, 'ddc2')).toBeFocused()
+  const middle = page.locator('[data-node="root/dut/ddc1"]')
+  await expect(middle).not.toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Shift+Tab')
+  await expect(open(page, 'ddc1')).toBeFocused()
+  await expect(middle).toBeInViewport({ ratio: 1 })
+
+  // Forwards, the scope's own input comes first, then each block's body and its way in.
   await hierarchy(page).getByRole('link', { name: 'root' }).focus()
   await page.keyboard.press('Tab')
-  await expect(open(page, 'ddc0')).toBeFocused()
+  await expect(body(page, 'port root/dut.x')).toBeFocused()
+  await expect(page.locator('[data-kind="input"]')).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Tab')
+  await expect(body(page, 'ddc0')).toBeFocused()
   await expect(page.locator('[data-node="root/dut/ddc0"]')).toBeInViewport({ ratio: 1 })
   await page.keyboard.press('Tab')
-  await expect(open(page, 'ddc1')).toBeFocused()
+  await expect(open(page, 'ddc0')).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(body(page, 'ddc1')).toBeFocused()
   await expect(page.locator('[data-node="root/dut/ddc1"]')).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Tab')
+  await expect(open(page, 'ddc1')).toBeFocused()
   await page.keyboard.press('Enter')
   await expectScope(page, 'root/dut/ddc1')
 })
@@ -278,26 +305,36 @@ test('Tab shows the entire block when the available width barely fits it', async
   // Leave three pixels beyond the zoomed block and the strip reserved for the controls.
   const width = Math.ceil((await block.boundingBox())!.width) + 48 + 3
   await page.setViewportSize({ width, height: 650 })
-  await expect(block).not.toBeInViewport()
-  await hierarchy(page).getByRole('link', { name: 'root' }).focus()
+  await expect(block).not.toBeInViewport({ ratio: 0.5 })
+  await body(page, 'port root/dut.x').focus()
   await page.keyboard.press('Tab')
-  await expect(open(page, 'ddc0')).toBeFocused()
+  await expect(body(page, 'ddc0')).toBeFocused()
   await expect(block).toBeInViewport({ ratio: WHOLE })
 })
 
-test('a press on a composite that is half out of view opens it where it is', async ({ page }) => {
+test('a press on a block that is half out of view acts on it where it is', async ({ page }) => {
   await page.goto(url)
   await expectScope(page, 'root')
-  const box = (await open(page, 'dut').boundingBox())!
+  const block = page.locator('[data-node="root/dut"]')
+  const box = (await block.boundingBox())!
   // Drag the canvas until the left edge of the window cuts the block in half.
   await page.mouse.move(box.x - 30, box.y - 40)
   await page.mouse.down()
   await page.mouse.move(-30 - box.width / 2, box.y - 40, { steps: 6 })
   await page.mouse.up()
-  await expect(open(page, 'dut')).toBeInViewport()
-  await expect(open(page, 'dut')).not.toBeInViewport({ ratio: 0.6 })
+  await expect(block).toBeInViewport()
+  await expect(block).not.toBeInViewport({ ratio: 0.6 })
   const cut = await viewport(page)
-  await page.mouse.move(box.width / 4, box.y + box.height / 2)
+  // Only focus from the keyboard brings a block into view. A press must not move its target.
+  await page.mouse.move(box.width / 4, box.y + box.height - 6)
+  await page.mouse.down()
+  await expect(body(page, 'dut')).toBeFocused()
+  expect(await viewport(page)).toBe(cut)
+  await page.mouse.up()
+  await expect(body(page, 'dut')).toHaveAttribute('aria-current', 'true')
+  expect(await viewport(page)).toBe(cut)
+  const control = await centre(open(page, 'dut'))
+  await page.mouse.move(control.x, control.y)
   await page.mouse.down()
   expect(await viewport(page)).toBe(cut)
   await page.mouse.up()

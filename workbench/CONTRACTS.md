@@ -96,7 +96,10 @@ path instead. The server skips symbolic links elsewhere in the build.
   policy that allows scripts, styles and requests from the same origin only.
 
 The page refuses a document whose `description.schema_version` is not `3` and
-shows the reason instead of a diagram.
+shows the reason instead of a diagram. It also refuses a block record
+without a path, a definition, `parameters`, children or declarations with a
+name, a kind and a value type, and an unresolved record without a path and
+a fact. The message gives the record's place in its list.
 
 ## Hierarchy navigation
 
@@ -109,27 +112,133 @@ Malformed fragments, unknown paths and links to leaves return to `#root`.
 Links percent-encode each [path component](../docs/reference/introspection.md#root-record)
 after Graphion escapes the registration name. Breadcrumbs show the original
 names and link to every ancestor. A composite block has a double outline
-and carries a link, marked by a chevron, that opens it. Leaves and boundary
-ports have no links. A block whose name is not well-formed Unicode cannot
-be written into an address. It is drawn without a link and its scope
-cannot be opened. Following a link or using browser history changes the
-diagram without fetching another document. A late layout cannot replace a
-more recent choice of scope.
+and carries an enter control beside its name: a link, marked by a chevron,
+that opens it. Leaves and boundary ports have no links. A block whose name
+is not well-formed Unicode cannot be written into an address. It is drawn
+without a link and its scope cannot be opened. Following a link or using
+browser history changes the diagram without fetching another document. A
+late layout cannot replace a more recent choice of scope.
 
 A click, a tap or Enter on a focused link follows it. No navigation needs
-hover, a double click, a secondary button or a keyboard. How much of a
-block its link covers may change and is not part of this contract. The
-link ignores the second click of a double click, so a double click or a
-double tap opens one level. A drag or a pinch that starts on a link pans
-or zooms the diagram and opens nothing. Keyboard focus on a link pans its
-block into view when any of it is hidden. The focus margin shrinks to
-show the whole block when space is tight. If the block itself is too
-large, the view shows its top left corner so the name stays visible.
+hover, a double click, a secondary button or a keyboard. The link is the
+chevron and a 24 px square around it at the diagram's own scale. The rest
+of the block [selects it](#workspace-and-inspection). The look and place
+of the control may change and are not part of this contract. The link
+ignores the second click of a double click, so a double click or a double
+tap opens one level. A drag or a pinch that starts on a link pans or zooms
+the diagram and opens nothing. Keyboard focus on a link pans its block
+into view when any of it is hidden. The focus margin shrinks to show the
+whole block when space is tight. If the block itself is too large, the
+view shows its top left corner so the name stays visible.
 
 Each scope shows its direct children and the connections it owns. Its own
 inputs supply signals on the left and its outputs receive signals on the
 right. Only the current scope's wiring appears, including channel labels
 on the connections to its boundary.
+
+## Workspace and inspection
+
+**Provisional.** The workspace is what the reader has chosen to look at.
+It holds a selection and nothing else.
+
+```ts
+type Selection =
+  | { kind: 'block'; path: string }
+  | { kind: 'port'; path: string; port: string }
+  | { kind: 'wire'; id: string }
+interface Workspace {
+  selection: Selection | null
+}
+type Intent = { type: 'select'; item: Selection } | { type: 'clear' }
+```
+
+- **A selection names an item of the document.** A block goes by its
+  [path](../docs/reference/introspection.md#root-record). A port goes by its
+  block's path and its own name, and is an In or an Out. A wire goes by the
+  [id](#drawing) of its connection, such as `wire-12`. The item need not be
+  in the diagram on screen.
+- **The page is the only writer.** A view sends an intent. The pure function
+  `reduce(structure, state, intent)` answers with the next state, and the
+  page hands the result to every view.
+- **An intent is read as plain data from somewhere else.** The next state
+  is rebuilt from the intent's own values and shares no object with it.
+  Other keys are dropped. An intent that names nothing in the document, or
+  that is not an intent, leaves the state as it was.
+- **Selection and navigation are independent.** Selecting never opens a
+  scope, and opening a scope never changes the selection. The selection
+  belongs to the snapshot and is not in the address, so a reload starts
+  with nothing selected.
+
+| Action | Result |
+| --- | --- |
+| Click or tap a block away from its ports and its enter control | Selects the block |
+| Click or tap a port's name or dot | Selects the port |
+| Click or tap one of the scope's own ports at the edge of the diagram | Selects that port of the scope's block |
+| Click or tap a wire or its label | Selects the connection |
+| Click or tap the empty canvas, press Escape, or use the inspector's clear button | Clears the selection |
+
+A drag pans wherever it starts and selects nothing. The second click of a
+double click is ignored. A port is the same item on its block and at the
+edge of that block's own diagram, and is marked in both. A selected wire is
+drawn over the wires that share part of its route. An item that the
+current scope does not draw stays selected and is marked nowhere.
+
+Each block and each of the scope's own ports is a tab stop that selects on
+Enter or Space. A composite's body comes before its enter control.
+Keyboard focus pans a hidden block into view as it does for a link. Ports
+on blocks and wires are not tab stops in the diagram. The inspector lists
+a block's ports and a port's connections as buttons, which is how the
+keyboard reaches them.
+
+### Inspector
+
+The inspector shows the selected item's records and infers nothing.
+
+| Selected | Facts |
+| --- | --- |
+| Block | Path and definition. The context's `rate`, `n`, `channels`, `dtype` and `xp`. Each Param's current value and type. Each Control's declared default, or `required`, and its type. Each input, output and State with its dtype and shape, or its type for scalar State, and its storage role. |
+| Port | Its block, direction, dtype, resolved shape and declared shape. Its [rate](#rates) when the document has one, and its storage role. Every connection that leaves or enters it, in any scope. |
+| Wire | The block that owns the connection, and each end's port and channel range. |
+
+[Unresolved facts](../docs/reference/introspection.md#connections-and-unresolved-facts)
+appear with the item they apply to. A block shows every record at its
+path. A port shows the records of its own declaration. A wire shows
+`channels` records of the block that owns it. A group with no facts is
+left out, as are the context and storage roles of a block that has none.
+
+A fact that names another item is a button that selects it. A wire's owner
+is one of them, which is how the root block itself is selected. A selected
+composite also has an Open link with the same address as its enter control,
+unless that composite is the scope on screen. The link keeps its size at
+any zoom.
+
+Each selection is announced to assistive technology. A press on one of the
+inspector's own buttons moves focus to the new title, or to the inspector
+once nothing is selected, and not back to the top of the page.
+
+The page [refuses a document](#launch) whose block or unresolved records
+lack what the inspector indexes into. If a record still cannot be read
+when it is selected, the page says so in place of the diagram and the
+selection stays as it was. Opening a scope brings the diagram back.
+
+Values use the model's own notation.
+
+| Record | Written as |
+| --- | --- |
+| Shape | A tuple such as `(2, 4096)`, `(101,)` or `()`. A declared shape keeps its symbols, as in `(3 * C, N / 16)`. A size that could not be read is `?`. |
+| Channel range | `[2:4]` for half-open rows, `all` for a whole port. A connection's rows read as its [label](#drawing) does. |
+| Rate | `1,024,000 Hz` or `64,000/3 Hz` when exact. A floating rate reads `44100 Hz (float)`. |
+| Literal value | Python's spelling for `None`, `True`, `"hann"`, `(1+2j)`, `nan` and `inf`. A NumPy scalar adds its dtype, as in `3 (<i8)`. |
+| Number | As JSON carries it. A whole float reads as an integer does, so `10.0` reads `10` beside its type. An integer beyond 2^53 has lost digits in JSON and reads as an approximation, as in `≈ 9.223372036854776e+18`. An exact rate with such an integer reads `≈` and its float. |
+| Array value | Its dtype and shape, as in `<f8 array (101,)`. Its contents are not in the document. |
+| Opaque value | `opaque` and its type, as in `opaque builtins.tuple`. |
+| Type | `Array`, a built-in's bare name such as `int`, or a module and name. |
+
+On a window wider than 720 px the inspector is a column 320 px wide beside
+the diagram. It is there whether or not anything is selected, so selecting
+never moves or resizes the diagram. On a narrower window it takes up to
+45% of the height below the diagram only while something is selected. The
+diagram resizes with it, and a fitted diagram fits the room that is left.
 
 ## View host
 
@@ -155,7 +264,8 @@ type MountView<Data> = (host: ViewHost) => View<Data>
   browser checks load the view inside a frame and build it there.
 - **Data crosses as plain values.** `update` receives data that survives a
   JSON round trip. The view never changes it and draws the same from a copy,
-  so the sender may later be in another window. The checks deliver copies.
+  so the sender may later be in another window. What a view sends back is
+  plain data too. The checks deliver copies in both directions.
 - **A view moves by being rebuilt.** `destroy` removes everything the view
   added to its container. Mounting again in another host and sending the same
   data gives the same picture. Pan and zoom are not part of the data and
@@ -163,12 +273,31 @@ type MountView<Data> = (host: ViewHost) => View<Data>
 
 ### Drawing
 
-The diagram view is a `MountView<Drawing>`. The page supplies an optional
-second argument to `mountDiagram(host, linkTo)` to turn composite paths
-into links for a single snapshot. `linkTo` answers `null` for a path that
-has no address, and that block gets no link. A host that omits `linkTo`
-gets a standalone diagram without navigation. A drawing is one scope after
-layout, in layout units with the origin at the top left.
+The diagram view draws a `Drawing`. `mountDiagram(host, options)` takes two
+optional functions and returns a view with one more method.
+
+```ts
+interface DiagramOptions {
+  linkTo?: (scope: string) => string | null
+  send?: (intent: Intent) => void
+}
+interface DiagramView extends View<Drawing> {
+  select(selection: Selection | null): void
+}
+```
+
+- `linkTo` turns composite paths into links for a single snapshot. It
+  answers `null` for a path that has no address, and that block gets no
+  link. A host that omits it gets a diagram without navigation.
+- `send` receives the reader's [intents](#workspace-and-inspection). A host
+  that omits it gets a diagram that only shows its drawing. Nothing in it
+  can be selected.
+- `select` marks the selected item or nothing. The selection arrives
+  beside the drawing and not in it, so marking an item changes no geometry
+  and leaves the reader's pan and zoom alone.
+
+A drawing is one scope after layout, in layout units with the origin at
+the top left.
 
 | Field | Meaning |
 | --- | --- |
@@ -201,8 +330,9 @@ destination always follows an arrow, as in `all → [2:4]` for a whole
 source or `[0:2] → [2:4]` for a selection. A connection between whole
 ports has no label.
 
-The diagram draws exactly this geometry. It lets the reader pan, zoom and
-fit, and offers no way to move a block or to add, change or remove a wire.
+The diagram draws exactly this geometry. It lets the reader pan, zoom,
+fit and select, and offers no way to move a block or to add, change or
+remove a wire.
 Fit shows the full drawing, including routes and labels, clear of the
 controls. It can shrink below 10% when necessary and never enlarges the
 drawing beyond 100%. Each scope starts fitted. Resizing keeps it fitted
@@ -212,3 +342,21 @@ until the view is destroyed. Returning to a fitted scope fits it to the
 current container size. Returning to a remembered view that would show
 none of the scope's nodes fits the scope instead. Reloading keeps the path
 and starts fitted.
+
+### Inspection
+
+The inspector view is `mountInspector(host, { send, linkTo })`. It draws an
+`Inspection` or, for `null`, a hint that nothing is selected. The page
+builds the data with `inspect(structure, selection)`, which answers `null`
+for an item the document does not have.
+
+| Field | Meaning |
+| --- | --- |
+| `selection` | The item the facts describe |
+| `title`, `subtitle` | A block's name and class, a port's name and its side of its block, or a wire's two ends |
+| `composite` | The selected block's path when it has children, otherwise `null` |
+| `groups` | Titled lists of facts in reading order. Empty groups are omitted |
+
+A fact has a `label` and a `value`. It may carry a quieter `note`, such as
+a type or a storage role, and a `select` item that the fact names. The
+view draws these as given and reads no structure record itself.

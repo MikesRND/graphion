@@ -37,10 +37,17 @@ automatically with signal flow from left to right.
 - Each block shows its name, its class and its ports in declaration order,
   inputs on the left and outputs on the right. A standalone leaf appears as
   one block labelled `root` with its class and ports.
-- Click a double-outlined block with a chevron to open it, or tab to it
-  and press Enter. The block's own ports appear at the edges of the diagram.
-  Use the breadcrumbs above the diagram to return to any ancestor. The
-  browser's Back and Forward buttons also work.
+- Click a block, a port or a wire to see its facts in the inspector beside
+  the diagram. A block shows its class, context, Params, Controls, ports
+  and State. A port shows its dtype, shape, rate and storage role. A wire
+  shows both ends and their channel ranges. A fact drawn as a link selects
+  the item it names. Press Escape or click the empty canvas to clear the
+  selection.
+- Click the chevron on a double-outlined block to open it, or select the
+  block and use Open in the inspector. The block's own ports appear at the
+  edges of the diagram. Use the breadcrumbs above the diagram to return to
+  any ancestor. The browser's Back and Forward buttons also work.
+- Tab reaches every block and chevron, and Enter acts on the one in focus.
 - Each wire is one recorded connection. A range such as `[2:4]` selects
   source rows. An arrow shows placement at the destination, as in
   `all → [2:4]` or `[0:2] → [2:4]`.
@@ -49,7 +56,9 @@ automatically with signal flow from left to right.
   Fit button makes the current scope follow the window size again. The
   diagram is read-only.
 
-In the DDC example, open `dut` to see how three branches fill `bands`.
+In the DDC example, select the `bands` port of `dut` to compare its
+declared shape `(3 * C, N / 16)` with the resolved `(6, 256)`. Open `dut`
+to see how three branches fill `bands`.
 Open `ddc1` to see the tuner and filters in the middle branch. The address
 now ends in `#root/dut/ddc1`. Reloading opens that scope fitted to the page.
 The link works while the server is running. Pass `--port PORT` for a fixed
@@ -123,11 +132,11 @@ The page's source is in `workbench/web`.
 
 | Directory | Holds |
 | --- | --- |
-| `src/core` | Structure types and the projection of a scope into a scene. No browser API. |
+| `src/core` | Structure types, the projection of a scope into a scene, the [workspace](CONTRACTS.md#workspace-and-inspection) reducer and the inspector's facts. No browser API. |
 | `src/layout` | Sizing rules and the ELK Layered adapter. No browser API. |
-| `src/views` | The [view host](CONTRACTS.md#view-host) and the React Flow diagram. |
+| `src/views` | The [view host](CONTRACTS.md#view-host), the React Flow diagram and the inspector. |
 | `tests/core` | Tests that run under Node without a DOM. |
-| `tests/browser` | Playwright checks of the diagram inside a frame and of the served page. |
+| `tests/browser` | Playwright checks of the diagram inside a frame and of the served page with its inspector. |
 
 For quick iteration, serve one model on port 8765 and start the development
 server in another terminal. It reads the model from that port.

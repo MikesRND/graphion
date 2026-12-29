@@ -1,18 +1,23 @@
-// The page owns the address and the one structure document. Views receive a host
-// and a drawing, so they need no access to this page's globals.
+// The page owns the address, the one structure document and the workspace. Views
+// receive a host and plain data, so they need no access to this page's globals.
 import './page.css'
+import { inspect, type Inspection } from './core/inspection'
 import { scopeHref, scopeLink, scopeTrail } from './core/navigation'
 import { blockName, projectScope, ROOT } from './core/scene'
-import { readStructure } from './core/structure'
+import { readStructure, StructureError } from './core/structure'
+import { EMPTY_WORKSPACE, reduce, type Intent } from './core/workspace'
 import { scopeDrawings, type Drawing } from './layout/drawing'
 import { elkLayered } from './layout/elk'
 import { sizeScene } from './layout/metrics'
 import { mountDiagram } from './views/diagram'
 import type { ViewHost } from './views/host'
+import { mountInspector } from './views/inspector'
 import { textMeasure } from './views/measure'
 
 const status = document.querySelector<HTMLElement>('#status')!
+const views = document.querySelector<HTMLElement>('#workspace')!
 const host: ViewHost = { window, container: document.querySelector<HTMLElement>('#diagram')! }
+const panel: ViewHost = { window, container: document.querySelector<HTMLElement>('#inspector')! }
 const nav = document.querySelector('nav')!
 const crumbs = nav.querySelector('ol')!
 
@@ -40,7 +45,7 @@ function breadcrumbs(trail: string[]) {
 }
 
 function report(error: unknown) {
-  host.container.hidden = true
+  views.hidden = true
   status.hidden = false
   status.setAttribute('role', 'alert')
   status.textContent = error instanceof Error ? error.message : String(error)
@@ -54,7 +59,41 @@ async function open(): Promise<void> {
   if (definition) document.title = `${definition} · Graphion Workbench`
   nav.querySelector('#model')!.textContent = definition ?? ROOT
 
-  const diagram = mountDiagram(host, scopeLink)
+  // Views ask and the reducer answers. Nothing else writes the workspace.
+  let workspace = EMPTY_WORKSPACE
+  let facts: Inspection | null = null
+  /** The scope on screen, once one has been drawn. */
+  let shown: string | undefined
+  function send(intent: Intent) {
+    const next = reduce(structure, workspace, intent)
+    if (next === workspace) return
+    try {
+      // Read the facts before anything changes, so that a record nobody can read
+      // leaves the workspace and every view as they were.
+      facts = next.selection && inspect(structure, next.selection)
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      report(new StructureError(`The description's record of the selected item cannot be read. ${reason}`))
+      return
+    }
+    workspace = next
+    showSelection()
+  }
+  const diagram = mountDiagram(host, { linkTo: scopeLink, send })
+  const inspector = mountInspector(panel, { linkTo: scopeLink, send })
+  // The selection belongs to the snapshot, not to a scope. It goes to the views
+  // beside the drawing, and navigation leaves it alone.
+  function showSelection() {
+    diagram.select(workspace.selection)
+    // A composite that is already on screen has no further way in.
+    inspector.update(facts && facts.composite === shown ? { ...facts, composite: null } : facts)
+    panel.container.classList.toggle('empty', !facts)
+  }
+  showSelection()
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') send({ type: 'clear' })
+  })
+
   const measure = textMeasure(host)
   const layout = elkLayered()
   const requestDrawing = scopeDrawings((scope) => layout(sizeScene(projectScope(structure, scope), measure)))
@@ -76,9 +115,11 @@ async function open(): Promise<void> {
     }
     if (!drawing) return
     status.hidden = true
-    host.container.hidden = false
+    views.hidden = false
     breadcrumbs(trail)
     diagram.update(drawing)
+    shown = scope
+    showSelection()
   }
 
   // A later scope that cannot open says why in the page, as the first one does.

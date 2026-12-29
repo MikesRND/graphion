@@ -37,6 +37,16 @@ export interface Scene {
   wires: SceneWire[]
 }
 
+/** A wire's id. It names the connection by its place in the document, in every scope. */
+export const wireId = (connection: number) => `wire-${connection}`
+
+/** The place in the document of the connection a wire id names, or null if the document has none there. */
+export function wireConnection(document: StructureDocument, id: unknown): number | null {
+  const digits = typeof id === 'string' ? /^wire-(0|[1-9]\d*)$/.exec(id)?.[1] : undefined
+  const connection = digits === undefined ? NaN : Number(digits)
+  return connection < document.description.connections.length ? connection : null
+}
+
 /** Undo the escaping of `/` and `~` in the last component of a block path. */
 export function blockName(path: string): string {
   const component = path.slice(path.lastIndexOf('/') + 1)
@@ -100,7 +110,7 @@ export function projectScope(document: StructureDocument, scope: string = ROOT):
         )
       }
     }
-    scene.wires.push({ id: `wire-${index}`, source, destination })
+    scene.wires.push({ id: wireId(index), source, destination })
   })
   return scene
 }
