@@ -18,6 +18,13 @@ with each block's `controls` mapping emptied. Control declarations and their
 defaults remain, as do Params, connection records and `unresolved` facts.
 Changing a current Control value leaves the document unchanged.
 
+Each connection endpoint must have a `channels` field. Only an explicit
+`null` means the whole port. After setup, a range has resolved `start`
+and `stop` records with `0 <= start < stop`. The page requires both
+values to be safe integers so it can display the exact row numbers.
+The page identifies the connection and endpoint if the field is missing
+or malformed. Declared shapes can still contain expressions over `C` and `N`.
+
 ### Sources
 
 `sources.origin` is `graphion.resolve_sources`. Every In and Out has a

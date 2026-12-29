@@ -1,11 +1,60 @@
 import { describe, expect, test } from 'vitest'
-import { readStructure, StructureError } from '../../src/core/structure'
+import { readStructure, StructureError, type Dimension } from '../../src/core/structure'
 import { FIXTURES, loadFixture } from '../fixtures'
 
 describe('readStructure', () => {
   test.each(FIXTURES)('accepts the exported %s document unchanged', (name) => {
     const raw = loadFixture(name)
     expect(readStructure(raw)).toBe(raw)
+  })
+
+  test('the DDC declares bands as 3 * C by N / 16', () => {
+    const { description } = readStructure(loadFixture('ddc'))
+    const dut = description.blocks.find((block) => block.path === 'root/dut')
+    const bands = dut?.declarations.find((declaration) => declaration.name === 'bands')
+    // Check both the TypeScript operands and the records the exporter actually writes.
+    expect(bands?.declared_shape).toEqual([
+      {
+        kind: 'expression',
+        operator: 'multiply',
+        left: { kind: 'fraction', numerator: 3, denominator: 1 },
+        right: { kind: 'symbol', name: 'C' },
+      },
+      {
+        kind: 'expression',
+        operator: 'divide',
+        left: { kind: 'symbol', name: 'N' },
+        right: { kind: 'fraction', numerator: 16, denominator: 1 },
+      },
+    ] satisfies Dimension[])
+  })
+
+  test.each(['source', 'destination'] as const)('requires explicit %s channels, even for a whole port', (end) => {
+    const raw = loadFixture('ddc')
+    const index = raw.description.connections.findIndex((wire) => wire.destination.path === 'root/scope1')
+    const wire = raw.description.connections[index]!
+    Reflect.deleteProperty(wire[end], 'channels')
+    expect(() => readStructure(raw)).toThrow(`Connection record ${index} has invalid ${end} channels`)
+  })
+
+  const resolved = (value: unknown) => ({ kind: 'resolved', value })
+  test.each([
+    false,
+    {},
+    { start: resolved(0) },
+    { stop: resolved(4) },
+    { start: resolved(0), stop: resolved('four') },
+    { start: { kind: 'symbol', name: 'C' }, stop: resolved(4) },
+    { start: resolved(-1), stop: resolved(4) },
+    { start: resolved(0), stop: resolved(1.5) },
+    { start: resolved(0), stop: resolved(Number.MAX_SAFE_INTEGER + 1) },
+    { start: resolved(4), stop: resolved(4) },
+    { start: resolved(4), stop: resolved(2) },
+  ])('refuses malformed channel bounds %j', (channels) => {
+    const raw = loadFixture('ddc')
+    raw.description.connections[0]!.destination.channels = channels
+    expect(() => readStructure(raw)).toThrow(StructureError)
+    expect(() => readStructure(raw)).toThrow('Connection record 0 has invalid destination channels')
   })
 
   test.each([4, 2, '3', null, undefined])('refuses description schema %j and names both versions', (version) => {

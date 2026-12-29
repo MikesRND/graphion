@@ -6,7 +6,8 @@ export const SCHEMA_VERSION = 3
 
 export type Dimension =
   | { kind: 'resolved'; value: number }
-  | { kind: 'symbol' | 'axis'; name: string }
+  | { kind: 'symbol'; name: 'C' | 'N' }
+  | { kind: 'axis'; name: string }
   | { kind: 'expression'; operator: 'multiply' | 'divide'; left: Operand; right: Operand }
   | { kind: 'invalid'; type: string }
 export type Operand =
@@ -130,6 +131,27 @@ export class StructureError extends Error {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
+// Workbench exports after setup, when even symbolic channel ranges have resolved.
+function isRow(bound: unknown): bound is { kind: 'resolved'; value: number } {
+  return (
+    isRecord(bound) &&
+    bound.kind === 'resolved' &&
+    typeof bound.value === 'number' &&
+    Number.isSafeInteger(bound.value) &&
+    bound.value >= 0
+  )
+}
+
+function validChannels(channels: unknown): boolean {
+  if (channels === null) return true
+  return (
+    isRecord(channels) &&
+    isRow(channels.start) &&
+    isRow(channels.stop) &&
+    channels.start.value < channels.stop.value
+  )
+}
+
 /**
  * Accept parsed JSON as a structure document, or say why it is refused.
  *
@@ -159,7 +181,6 @@ export function readStructure(value: unknown): StructureDocument {
   }
   // Check what a diagram reads, so a damaged record is refused here with its place
   // instead of failing somewhere inside the projection.
-  const isEnd = (end: unknown) => isRecord(end) && typeof end.path === 'string' && typeof end.port === 'string'
   ;(description.blocks as unknown[]).forEach((block, index) => {
     const whole =
       isRecord(block) &&
@@ -172,12 +193,19 @@ export function readStructure(value: unknown): StructureDocument {
     if (!whole) throw new StructureError(`Block record ${index} of the description is incomplete.`)
   })
   ;(description.connections as unknown[]).forEach((connection, index) => {
-    const whole =
-      isRecord(connection) &&
-      typeof connection.owner === 'string' &&
-      isEnd(connection.source) &&
-      isEnd(connection.destination)
-    if (!whole) throw new StructureError(`Connection record ${index} of the description is incomplete.`)
+    const incomplete = `Connection record ${index} of the description is incomplete.`
+    if (!isRecord(connection) || typeof connection.owner !== 'string') throw new StructureError(incomplete)
+    for (const side of ['source', 'destination']) {
+      const end = connection[side]
+      if (!isRecord(end) || typeof end.path !== 'string' || typeof end.port !== 'string') {
+        throw new StructureError(incomplete)
+      }
+      if (!validChannels(end.channels)) {
+        throw new StructureError(
+          `Connection record ${index} has invalid ${side} channels. Expected null or a resolved range.`,
+        )
+      }
+    }
   })
   // Cast to StructureDocument: the checks above cover every field the diagram reads.
   // The remaining fields are trusted to follow schema 3, which the Python tests pin.
