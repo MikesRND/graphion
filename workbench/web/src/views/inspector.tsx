@@ -1,10 +1,11 @@
 // The inspector view. It draws the facts of the selected item as it is given them
 // and sends what the reader asks for. It reads no structure and decides nothing.
-import { useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import './inspector.css'
 import type { Fact, Inspection } from '../core/inspection'
-import type { Intent, Selection } from '../core/workspace'
+import { sameItem, type Intent, type Selection } from '../core/workspace'
+import { singleClick } from './activation'
 import type { View, ViewHost } from './host'
 
 export interface InspectorOptions {
@@ -23,7 +24,8 @@ function breakable(text: string) {
   return text.split(/(?<=[./])/).flatMap((part, index) => (index ? [<wbr key={index} />, part] : [part]))
 }
 
-// The button's name is the fact it shows. This says what pressing it does.
+// The tooltip names the destination. The button's accessible name also
+// includes the visible label so ports with the same shape remain distinct.
 function action(item: Selection): string {
   if (item.kind === 'block') return `Inspect ${item.path}`
   return item.kind === 'port' ? `Inspect port ${item.path}.${item.port}` : 'Inspect this connection'
@@ -40,7 +42,8 @@ function FactRow({ fact, send }: { fact: Fact; send: InspectorOptions['send'] })
             type="button"
             className="wb-fact-value"
             title={action(select)}
-            onClick={() => send({ type: 'select', item: select })}
+            aria-label={`${fact.label} ${fact.value}`}
+            onClick={singleClick(() => send({ type: 'select', item: select }))}
           >
             {breakable(fact.value)}
           </button>
@@ -59,23 +62,28 @@ interface InspectorProps extends InspectorOptions {
 }
 
 function Inspector({ host, inspection, send, linkTo }: InspectorProps) {
-  const panel = useRef<HTMLDivElement>(null)
-  // What the reader asks for from here replaces these rows, and often the pressed
-  // button with them. Focus would then fall back to the top of the page. Put it on
-  // the new title instead, or on the inspector itself once nothing is selected.
+  const title = useRef<HTMLHeadingElement>(null)
+  const previous = useRef<Selection | null>(null)
+  const focusTitle = useRef(false)
+  useLayoutEffect(() => {
+    const item = inspection?.selection ?? null
+    // A scope change may update the Open link without changing the selection.
+    if (item && !sameItem(item, previous.current)) {
+      host.container.scrollTop = 0
+      if (focusTitle.current) title.current?.focus({ preventScroll: true })
+    }
+    previous.current = item
+    focusTitle.current = false
+  }, [host, inspection])
+
+  // The row that had focus disappears when its destination replaces these facts.
   const ask = (intent: Intent) => {
-    const within = panel.current?.contains(panel.current.ownerDocument.activeElement)
+    focusTitle.current = host.container.contains(host.window.document.activeElement)
     send(intent)
-    if (!within) return
-    host.window.requestAnimationFrame(() => {
-      const current = panel.current
-      if (!current || current.contains(current.ownerDocument.activeElement)) return
-      ;(current.querySelector('h2') ?? current).focus()
-    })
   }
   const href = inspection?.composite && linkTo?.(inspection.composite)
   return (
-    <div className="wb-inspector" data-kind={inspection?.selection.kind} tabIndex={-1} ref={panel}>
+    <div className="wb-inspector" data-kind={inspection?.selection.kind}>
       {/* Here before any selection, so that the first one is announced like the rest. */}
       <p className="wb-inspector-said" aria-live="polite">
         {inspection && `${inspection.title}, ${inspection.subtitle}`}
@@ -84,7 +92,9 @@ function Inspector({ host, inspection, send, linkTo }: InspectorProps) {
         <>
           <header>
             <div>
-              <h2 tabIndex={-1}>{inspection.title}</h2>
+              <h2 tabIndex={-1} ref={title}>
+                {inspection.title}
+              </h2>
               <p>{inspection.subtitle}</p>
             </div>
             <button
@@ -92,7 +102,7 @@ function Inspector({ host, inspection, send, linkTo }: InspectorProps) {
               className="wb-inspector-close"
               title="Clear the selection"
               aria-label="Clear the selection"
-              onClick={() => ask({ type: 'clear' })}
+              onClick={singleClick(() => send({ type: 'clear' }))}
             >
               <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
                 <path d="m4 4 8 8m0-8-8 8" fill="none" stroke="currentColor" strokeWidth="1.8" />
@@ -100,7 +110,12 @@ function Inspector({ host, inspection, send, linkTo }: InspectorProps) {
             </button>
           </header>
           {href && (
-            <a className="wb-inspector-open" href={href} aria-label={`Open ${inspection.title}`}>
+            <a
+              className="wb-inspector-open"
+              href={href}
+              aria-label={`Open ${inspection.title}`}
+              onClick={singleClick()}
+            >
               Open
               <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
                 <path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.8" />
@@ -112,7 +127,7 @@ function Inspector({ host, inspection, send, linkTo }: InspectorProps) {
               <h3>{group.title}</h3>
               <dl>
                 {group.facts.map((fact, index) => (
-                  // Two connections of one port can share a label and a value. Their order is fixed.
+                  // The rows of a selected item have a fixed order.
                   <FactRow key={index} fact={fact} send={ask} />
                 ))}
               </dl>

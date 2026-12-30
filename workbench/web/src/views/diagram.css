@@ -222,6 +222,11 @@ button.wb-port-name.wb-selected {
 }
 
 /* The targets of a wire. The layer they lie in takes no pointer events of its own. */
+/* Raising a hit area within this layer must never cover a node's ports. */
+.wb-diagram .react-flow__edgelabel-renderer {
+  isolation: isolate;
+}
+
 .wb-wire-hit {
   position: absolute;
   left: 0;

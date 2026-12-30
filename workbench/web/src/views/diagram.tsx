@@ -34,6 +34,7 @@ import { sameItem, type Intent, type Selection } from '../core/workspace'
 import type { Drawing, DrawnNode, DrawnWire, GraphPort } from '../layout/drawing'
 import { BLOCK, FONTS, LABEL } from '../layout/metrics'
 import { panToShow, showsNode, type Viewport } from '../layout/viewport'
+import { singleClick } from './activation'
 import type { View, ViewHost } from './host'
 import { wirePath } from './path'
 
@@ -77,12 +78,6 @@ function fitDrawing(drawing: Drawing, container: HTMLElement) {
   )
 }
 
-// A selection can change the layout around the diagram, so the second click of a double
-// click may fall on something else. One gesture asks once. A key press counts no clicks.
-const once = (ask: () => void) => (event: { detail: number }) => {
-  if (event.detail <= 1) ask()
-}
-
 /** Room for a focus ring between a block brought into view and the edge. */
 const RING = 8
 
@@ -94,7 +89,20 @@ function useReveal(node: DrawnNode) {
     if (!event.currentTarget.matches(':focus-visible')) return
     const { width, height, left, bottom } = frame(event.currentTarget.closest('.wb-diagram')!)
     const clear = { x: left, y: 0, width: width - left, height: height - bottom }
-    const shown = panToShow(node, flow.getViewport(), clear, RING)
+    const viewport = flow.getViewport()
+    const control = event.currentTarget
+    // For an oversized block, keeping its name in view can hide its chevron.
+    // The control's offsets are in the same unscaled coordinates as the node.
+    const target =
+      node.width * viewport.zoom > clear.width || node.height * viewport.zoom > clear.height
+        ? {
+            x: node.x + control.offsetLeft,
+            y: node.y + control.offsetTop,
+            width: control.offsetWidth,
+            height: control.offsetHeight,
+          }
+        : node
+    const shown = panToShow(target, viewport, clear, RING)
     if (shown) void flow.setViewport(shown)
   }
 }
@@ -134,7 +142,7 @@ function NodeBox({ data: { node, href } }: NodeProps<DiagramNode>) {
           aria-label={item.kind === 'block' ? `Inspect ${node.title}` : `Inspect port ${item.path}.${item.port}`}
           // A selected item is the current one of its diagram. It is no toggle: pressing it again keeps it.
           aria-current={selected}
-          onClick={once(() => send({ type: 'select', item }))}
+          onClick={singleClick(() => send({ type: 'select', item }))}
           onFocus={reveal}
         />
       )}
@@ -181,7 +189,7 @@ function PortName({ path, port }: { path: string; port: GraphPort }) {
       style={{ top: port.y }}
       aria-label={`Inspect port ${path}.${port.name}`}
       aria-current={selected}
-      onClick={once(() => send({ type: 'select', item }))}
+      onClick={singleClick(() => send({ type: 'select', item }))}
     >
       {port.name}
     </button>
@@ -203,11 +211,7 @@ function OpenLink({ node, href, reveal }: OpenLinkProps) {
       draggable={false}
       title={`Open ${node.title}`}
       aria-label={`Open ${node.title}`}
-      onClick={(event) => {
-        // The second click of a double click falls on whatever the opened scope drew
-        // under the pointer. One gesture opens one level.
-        if (event.detail > 1) event.preventDefault()
-      }}
+      onClick={singleClick()}
       onFocus={reveal}
     >
       <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -224,10 +228,11 @@ function WirePath({ data }: EdgeProps<DiagramWire>) {
   if (!data) return null
   const { wire } = data
   const { label } = wire
-  const route = wirePath(wire.points)
   const item: Selection = { kind: 'wire', id: wire.id }
+  const selected = sameItem(selection, item)
+  const route = wirePath(wire.points)
   return (
-    <g className={`wb-wire${sameItem(selection, item) ? ' wb-selected' : ''}`}>
+    <g className={`wb-wire${selected ? ' wb-selected' : ''}`}>
       <path
         d={route}
         data-wire={wire.id}
@@ -252,7 +257,12 @@ function WirePath({ data }: EdgeProps<DiagramWire>) {
           pan the diagram. Its label layer has no such rule and lies under the nodes. */}
       {send && (
         <EdgeLabelRenderer>
-          <svg className="wb-wire-hit" data-hit={wire.id} onClick={once(() => send({ type: 'select', item }))}>
+          <svg
+            className="wb-wire-hit"
+            data-hit={wire.id}
+            style={{ zIndex: selected ? 1 : 0 }}
+            onClick={singleClick(() => send({ type: 'select', item }))}
+          >
             <path d={route} />
             {label && <rect x={label.x} y={label.y} width={label.width} height={label.height} rx={LABEL.height / 2} />}
           </svg>
@@ -303,8 +313,15 @@ function Diagram({ host, drawing, navigation, selection, send }: DiagramProps) {
   }, [host, drawing, saved])
 
   useEffect(() => {
-    if (following.current) void flow?.setViewport(fit)
-  }, [flow, fit])
+    if (!flow) return
+    const { clientWidth: width, clientHeight: height } = host.container
+    if (!width || !height) return
+    // The inspector can take the lower part of a manually panned diagram.
+    // Keep that pan unless the resize would leave the reader with no nodes.
+    if (!following.current && showsNode(drawing, flow.getViewport(), { x: 0, y: 0, width, height })) return
+    following.current = true
+    void flow.setViewport(fit)
+  }, [drawing, fit, flow, host])
 
   const nodes = useMemo(
     () =>
@@ -354,7 +371,7 @@ function Diagram({ host, drawing, navigation, selection, send }: DiagramProps) {
             if (event) following.current = false
           }}
           // A press on the empty canvas lets go of the selection. A drag across it does not.
-          {...(send ? { onPaneClick: once(() => send({ type: 'clear' })) } : {})}
+          {...(send ? { onPaneClick: singleClick(() => send({ type: 'clear' })) } : {})}
           minZoom={Math.min(0.1, fit.zoom, saved?.zoom ?? 1)}
           maxZoom={2}
           nodesDraggable={false}

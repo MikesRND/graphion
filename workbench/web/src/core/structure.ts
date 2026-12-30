@@ -152,6 +152,21 @@ function validChannels(channels: unknown): boolean {
   )
 }
 
+function validContext(context: unknown): boolean {
+  if (context === null) return true
+  if (!isRecord(context)) return false
+  const { rate, rate_exact: exact, n, channels, dtype, xp } = context
+  return (
+    typeof rate === 'number' &&
+    (exact === null ||
+      (isRecord(exact) && typeof exact.numerator === 'number' && typeof exact.denominator === 'number')) &&
+    typeof n === 'number' &&
+    typeof channels === 'number' &&
+    typeof dtype === 'string' &&
+    typeof xp === 'string'
+  )
+}
+
 /**
  * Accept parsed JSON as a structure document, or say why it is refused.
  *
@@ -189,6 +204,7 @@ export function readStructure(value: unknown): StructureDocument {
       typeof block.definition.module === 'string' &&
       typeof block.definition.qualname === 'string' &&
       isRecord(block.parameters) &&
+      validContext(block.context) &&
       Array.isArray(block.children) &&
       Array.isArray(block.declarations) &&
       block.declarations.every(
@@ -201,7 +217,12 @@ export function readStructure(value: unknown): StructureDocument {
     if (!whole) throw new StructureError(`Block record ${index} of the description is incomplete.`)
   })
   ;(description.unresolved as unknown[]).forEach((record, index) => {
-    const whole = isRecord(record) && typeof record.path === 'string' && typeof record.fact === 'string'
+    const whole =
+      isRecord(record) &&
+      typeof record.path === 'string' &&
+      (record.declaration === null || typeof record.declaration === 'string') &&
+      typeof record.fact === 'string' &&
+      typeof record.reason === 'string'
     if (!whole) throw new StructureError(`Unresolved record ${index} of the description is incomplete.`)
   })
   ;(description.connections as unknown[]).forEach((connection, index) => {

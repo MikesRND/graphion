@@ -23,11 +23,6 @@
   white-space: nowrap;
 }
 
-/* Focus arrives here from the inspector's own buttons, never from a press. */
-.wb-inspector:focus-visible {
-  outline-offset: -2px;
-}
-
 .wb-inspector h2:focus-visible {
   outline-offset: 3px;
   border-radius: 2px;
@@ -90,7 +85,6 @@
   background: #eaf2fa;
 }
 
-.wb-inspector:focus-visible,
 .wb-inspector :focus-visible {
   outline: 2px solid #245f92;
 }
@@ -120,6 +114,7 @@
 }
 
 .wb-fact {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 36%) minmax(0, 1fr);
   column-gap: 10px;
@@ -133,6 +128,7 @@
 
 .wb-fact dd {
   margin: 0;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
@@ -151,8 +147,19 @@ button.wb-fact-value {
   cursor: pointer;
 }
 
-button.wb-fact-value:hover {
+/* The term and note are part of the same target, including on a touch screen. */
+button.wb-fact-value::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 4px;
+}
+
+.wb-fact:has(button:hover) {
   background: #eaf2fa;
+}
+
+button.wb-fact-value:hover {
   text-decoration: underline;
 }
 

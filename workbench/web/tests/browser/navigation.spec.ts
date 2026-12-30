@@ -47,15 +47,15 @@ test.afterEach(() => {
   expect(problems).toEqual([])
 })
 
-async function expectScope(page: Page, path: string) {
+async function expectScope(page: Page, path: string, fixture = model) {
   const diagram = page.locator('[data-scope]')
   await expect(diagram).toHaveAttribute('data-scope', path)
   await expect(hierarchy(page).getByRole('listitem')).toHaveText(path.split('/'))
   await expect(hierarchy(page).locator('[aria-current="page"]')).toHaveText(path.split('/').at(-1)!)
   await expect(diagram.locator('[data-kind="block"] .wb-title')).toHaveText(
-    block(model, path).children.map((child) => child.split('/').at(-1)!),
+    block(fixture, path).children.map((child) => child.split('/').at(-1)!),
   )
-  await expect(diagram.locator('path[data-wire]')).toHaveCount(ownedConnections(model, path).length)
+  await expect(diagram.locator('path[data-wire]')).toHaveCount(ownedConnections(fixture, path).length)
 }
 
 test('follow composite links and breadcrumbs in one snapshot, with no link on a leaf or a port', async ({ page }) => {
@@ -281,6 +281,8 @@ test('Tab brings a composite that was panned out of sight into view before Enter
   // Forwards, the scope's own input comes first, then each block's body and its way in.
   await hierarchy(page).getByRole('link', { name: 'root' }).focus()
   await page.keyboard.press('Tab')
+  await expect(hierarchy(page).getByRole('button', { name: 'Inspect dut' })).toBeFocused()
+  await page.keyboard.press('Tab')
   await expect(body(page, 'port root/dut.x')).toBeFocused()
   await expect(page.locator('[data-kind="input"]')).toBeInViewport({ ratio: 1 })
   await page.keyboard.press('Tab')
@@ -429,4 +431,68 @@ test.describe('by touch', () => {
     await tap(session, at, now + 5)
     await expect(page.locator('[data-scope]')).toHaveAttribute('data-scope', 'root/a/b')
   })
+})
+
+test('the current breadcrumb inspects even a root without ports or wires', async ({ page }) => {
+  const structure = nested()
+  await page.route('**/structure.json', (route) => route.fulfill({ json: structure }))
+  await page.goto(url)
+  await expectScope(page, 'root', structure)
+  const current = hierarchy(page).getByRole('button', { name: 'Inspect root' })
+  const before = await viewport(page)
+  const length = await page.evaluate(() => history.length)
+  await page.keyboard.press('Tab')
+  await expect(current).toBeFocused()
+  await page.keyboard.press('Enter')
+  const title = page.locator('#inspector h2')
+  await expect(title).toHaveText('root')
+  await expect(page).toHaveURL(url)
+  expect(await page.evaluate(() => history.length)).toBe(length)
+  expect(await viewport(page)).toBe(before)
+  await open(page, 'a').click()
+  await expectScope(page, 'root/a', structure)
+  await expect(title).toHaveText('root')
+  await hierarchy(page).getByRole('button', { name: 'Inspect a' }).click()
+  await expect(title).toHaveText('a')
+  await expect(page).toHaveURL(url + '#root/a')
+})
+
+test('a double click on an ancestor navigates without selecting the new current breadcrumb', async ({ page }) => {
+  await page.goto(url + '#root/dut')
+  await expectScope(page, 'root/dut')
+  await body(page, 'ddc0').press('Enter')
+  const title = page.locator('#inspector h2')
+  await expect(title).toHaveText('ddc0')
+  const at = await centre(hierarchy(page).getByRole('link', { name: 'root' }))
+  await page.mouse.click(at.x, at.y)
+  await expectScope(page, 'root')
+  const current = hierarchy(page).getByRole('button', { name: 'Inspect root' })
+  await expect(current).toBeFocused()
+  expect(await current.evaluate((button, at) => button === document.elementFromPoint(at.x, at.y), at)).toBe(true)
+  await page.mouse.down({ clickCount: 2 })
+  await page.mouse.up({ clickCount: 2 })
+  await page.evaluate(() => new Promise(requestAnimationFrame))
+  await expect(title).toHaveText('ddc0')
+  await current.click()
+  await expect(title).toHaveText('root')
+})
+
+test('Tab reveals the chevron even when the composite cannot fit', async ({ page }) => {
+  const structure = nested()
+  block(structure, 'root/a').definition.qualname = 'FrameRateConversionAndChannelSelectionPipeline'
+  await page.route('**/structure.json', (route) => route.fulfill({ json: structure }))
+  await page.setViewportSize({ width: 800, height: 670 })
+  await page.goto(url)
+  await expectScope(page, 'root', structure)
+  for (let step = 0; step < 4; step++) await page.getByRole('button', { name: /zoom in/i }).click()
+  await hierarchy(page).getByRole('button').focus()
+  await page.keyboard.press('Tab')
+  await expect(body(page, 'a')).toBeFocused()
+  const link = open(page, 'a')
+  await expect(link).not.toBeInViewport()
+  await page.keyboard.press('Tab')
+  await expect(link).toBeFocused()
+  await expect(link).toBeInViewport({ ratio: WHOLE })
+  await page.keyboard.press('Enter')
+  await expectScope(page, 'root/a', structure)
 })

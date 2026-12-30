@@ -9,6 +9,7 @@ import { EMPTY_WORKSPACE, reduce, type Intent } from './core/workspace'
 import { scopeDrawings, type Drawing } from './layout/drawing'
 import { elkLayered } from './layout/elk'
 import { sizeScene } from './layout/metrics'
+import { singleClick } from './views/activation'
 import { mountDiagram } from './views/diagram'
 import type { ViewHost } from './views/host'
 import { mountInspector } from './views/inspector'
@@ -25,14 +26,23 @@ function revealScope() {
   crumbs.scrollLeft = crumbs.scrollWidth
 }
 
-function breadcrumbs(trail: string[]) {
-  const current = document.createElement('span')
+function breadcrumbs(trail: string[], send: (intent: Intent) => void) {
+  const scope = trail.at(-1)!
+  const current = document.createElement('button')
+  current.type = 'button'
   current.setAttribute('aria-current', 'page')
-  current.tabIndex = -1
+  current.setAttribute('aria-label', `Inspect ${blockName(scope)}`)
+  current.addEventListener(
+    'click',
+    singleClick(() => send({ type: 'select', item: { kind: 'block', path: scope } })),
+  )
   const items = trail.map((path, index) => {
     const item = document.createElement('li')
     const label = index === trail.length - 1 ? current : document.createElement('a')
-    if (label instanceof HTMLAnchorElement) label.href = scopeHref(path)
+    if (label instanceof HTMLAnchorElement) {
+      label.href = scopeHref(path)
+      label.addEventListener('click', singleClick())
+    }
     label.textContent = blockName(path)
     item.append(label)
     return item
@@ -76,6 +86,11 @@ async function open(): Promise<void> {
       report(new StructureError(`The description's record of the selected item cannot be read. ${reason}`))
       return
     }
+    // Clearing hides the inspector on narrow screens. Move focus before its
+    // controls disappear, and leave a reader working in the diagram alone.
+    if (!next.selection && panel.container.contains(document.activeElement)) {
+      crumbs.querySelector('button')?.focus()
+    }
     workspace = next
     showSelection()
   }
@@ -109,14 +124,14 @@ async function open(): Promise<void> {
     try {
       drawing = await requestDrawing(scope)
     } catch (error) {
-      breadcrumbs(trail)
+      breadcrumbs(trail, send)
       report(error)
       return
     }
     if (!drawing) return
     status.hidden = true
     views.hidden = false
-    breadcrumbs(trail)
+    breadcrumbs(trail, send)
     diagram.update(drawing)
     shown = scope
     showSelection()

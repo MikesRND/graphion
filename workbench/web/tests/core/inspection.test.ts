@@ -441,3 +441,15 @@ describe('what the document leaves open', () => {
     expect(inspect(read('ddc'), selection)).toBeNull()
   })
 })
+
+test('context counts and a fractional Param cannot silently lose precision', () => {
+  const structure = read('ddc')
+  const root = structure.description.blocks[0]!
+  root.context!.n = 2 ** 53
+  root.context!.channels = 2 ** 63
+  root.parameters.noise = { kind: 'fraction', numerator: 2 ** 53, denominator: 2 }
+  const item = inspect(structure, { kind: 'block', path: 'root' })
+  expect(fact(item, 'Context', 'n')?.value).toBe('≈ 9.007199254740992e+15')
+  expect(fact(item, 'Context', 'channels')?.value).toBe('≈ 9.223372036854776e+18')
+  expect(fact(item, 'Params', 'noise')?.value).toBe('≈ 9.007199254740992e+15/2')
+})

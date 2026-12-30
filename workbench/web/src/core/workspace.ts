@@ -6,7 +6,7 @@ import { isRecord, type StructureDocument } from './structure'
 /**
  * One item of the model, named as the document names it. A block or a port goes by
  * path and port name. A wire goes by its id, which is its connection's place in the
- * document, because two connections can join the same pair of ports on different rows.
+ * document. The drawing and the inspector share that id for this snapshot only.
  * None of these names depends on what a diagram happens to draw.
  */
 export type Selection =

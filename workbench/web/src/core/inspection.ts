@@ -1,6 +1,6 @@
 // The structural facts of one selected item, read from the document and written out
 // as plain rows. An inspector draws them as they are and decides nothing itself.
-import { dtypeText, rangeText, rateText, rowsText, shapeText, typeText, valueText } from './notation'
+import { dtypeText, integerText, rangeText, rateText, rowsText, shapeText, typeText, valueText } from './notation'
 import { blockName, wireConnection, wireId } from './scene'
 import type { BlockRecord, Declaration, Endpoint, StructureDocument, Unresolved } from './structure'
 import type { Selection } from './workspace'
@@ -46,6 +46,19 @@ function specText(declaration: Declaration): string {
   return `${dtypeText(declaration.dtype)} ${shapeText(declaration.shape)}`
 }
 
+// Rendering happens after the selection is committed. Reject malformed text
+// while the previous item and its facts can still be kept together.
+function checkedFact({ note, ...fact }: Fact): Fact {
+  if (
+    typeof fact.label !== 'string' ||
+    typeof fact.value !== 'string' ||
+    (note !== undefined && typeof note !== 'string')
+  ) {
+    throw new Error('Expected text for each inspection fact.')
+  }
+  return note ? { ...fact, note } : fact
+}
+
 function unresolvedGroup(records: Unresolved[]): FactGroup {
   return {
     title: 'Unresolved',
@@ -81,8 +94,8 @@ function blockFacts(structure: StructureDocument, block: BlockRecord): Inspectio
       facts: context
         ? [
             { label: 'rate', value: rateText(context.rate, context.rate_exact) },
-            { label: 'n', value: String(context.n) },
-            { label: 'channels', value: String(context.channels) },
+            { label: 'n', value: integerText(context.n) },
+            { label: 'channels', value: integerText(context.channels) },
             { label: 'dtype', value: context.dtype },
             { label: 'xp', value: context.xp },
           ]
@@ -228,7 +241,6 @@ export function inspect(structure: StructureDocument, selection: Selection): Ins
   }
   const groups = inspection.groups
     .filter((group) => group.facts.length > 0)
-    // A fact with nothing to add carries no note at all, so a view never draws an empty one.
-    .map(({ title, facts }) => ({ title, facts: facts.map(({ note, ...fact }) => (note ? { ...fact, note } : fact)) }))
+    .map(({ title, facts }) => ({ title, facts: facts.map(checkedFact) }))
   return { ...inspection, groups }
 }

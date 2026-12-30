@@ -42,6 +42,15 @@ describe('dimensions and shapes', () => {
     expect(dimensionText(dimension)).toBe(text)
   })
 
+  test('unsafe numbers are marked in dimensions, shapes and bounds', () => {
+    const large = 2 ** 53
+    const rounded = '≈ 9.007199254740992e+15'
+    expect(dimensionText(constant(large, 3))).toBe(`${rounded}/3`)
+    expect(dimensionText(constant(large))).toBe(rounded)
+    expect(shapeText([large, size(large)])).toBe(`(${rounded}, ${rounded})`)
+    expect(rangeText(rows(2, large))).toBe(`[2:${rounded}]`)
+  })
+
   test('a shape is the tuple NumPy prints', () => {
     expect(shapeText([size(2), size(4096)])).toBe('(2, 4096)')
     expect(shapeText([size(101)])).toBe('(101,)')
@@ -81,6 +90,7 @@ describe('types, dtypes and rates', () => {
     expect(rateText(1024000, { numerator: 1024000, denominator: 1 })).toBe('1,024,000 Hz')
     expect(rateText(64000 / 3, { numerator: 64000, denominator: 3 })).toBe('64,000/3 Hz')
     expect(rateText(44100, null)).toBe('44100 Hz (float)')
+    expect(rateText(Infinity, { numerator: Infinity, denominator: 1 })).toBe('overflow Hz')
     expect(rateText(0.5, null)).toBe('0.5 Hz (float)')
     // An exact rate whose integers JSON could not hold is shown as the approximation it now is.
     expect(rateText(2 ** 60, { numerator: 2 ** 60, denominator: 1 })).toBe('≈ 1152921504606847000 Hz')
@@ -107,7 +117,14 @@ describe('values', () => {
     // JSON has one number type: a whole float arrives as the integer does.
     [{ kind: 'literal', value: 10.0 }, '10'],
     [{ kind: 'literal', value: 2 ** 53 - 1 }, '9007199254740991'],
-    // Past that, the digits a JSON number holds are no longer the model's.
+    // An untagged number may be a rounded integer even if it was written as a float.
+    [{ kind: 'literal', value: 1e20 }, '≈ 1e+20'],
+    [{ kind: 'literal', value: JSON.parse('1' + '0'.repeat(400)) }, 'overflow'],
+    [{ kind: 'literal', value: -Infinity }, '-overflow'],
+    [{ kind: 'literal', value: { real: 1, imag: -2e16 } }, '(1-2e+16j)'],
+    [{ kind: 'literal', value: { real: 2e16, imag: -0 } }, '(2e+16-0j)'],
+    [{ kind: 'fraction', numerator: 2 ** 53, denominator: 2 }, '≈ 9.007199254740992e+15/2'],
+    [{ kind: 'fraction', numerator: 2, denominator: 2 ** 53 }, '≈ 2/9.007199254740992e+15'],
     [{ kind: 'literal', value: 2 ** 63 }, '≈ 9.223372036854776e+18'],
     [{ kind: 'literal', value: -(2 ** 53) }, '≈ -9.007199254740992e+15'],
     [{ kind: 'summary', dtype: '<f8', shape: [2, '4'] }, '<f8 array ?'],

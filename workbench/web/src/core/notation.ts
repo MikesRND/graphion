@@ -8,15 +8,15 @@ const OPERATORS = { multiply: '*', divide: '/' } as const
 export function dimensionText(dimension: Dimension | Operand): string {
   switch (dimension.kind) {
     case 'resolved':
-      return String(dimension.value)
+      return integerText(dimension.value)
     case 'symbol':
     case 'axis':
     case 'param':
       return dimension.name
     case 'fraction':
       return dimension.denominator === 1
-        ? String(dimension.numerator)
-        : `${dimension.numerator}/${dimension.denominator}`
+        ? integerText(dimension.numerator)
+        : fractionText(dimension.numerator, dimension.denominator)
     case 'expression': {
       // Only a nested operation needs brackets to keep its grouping.
       const side = (operand: Operand) =>
@@ -33,7 +33,7 @@ export function dimensionText(dimension: Dimension | Operand): string {
 
 /** A shape as the tuple NumPy would print: `(2, 4096)`, `(101,)` and `()` for no axes. */
 export function shapeText(shape: readonly (Dimension | number)[]): string {
-  const sizes = shape.map((size) => (typeof size === 'number' ? String(size) : dimensionText(size)))
+  const sizes = shape.map((size) => (typeof size === 'number' ? integerText(size) : dimensionText(size)))
   return sizes.length === 1 ? `(${sizes[0]},)` : `(${sizes.join(', ')})`
 }
 
@@ -65,15 +65,29 @@ export function typeText(type: ValueType): string {
 
 const isTagged = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
 
-// JSON keeps no difference between 10 and 10.0, so a whole float reads as an integer
-// does and its type says which it is. An integer too large for a JSON number to hold
-// has lost its last digits on the way here. It is marked as approximate, never shown
-// with digits the model does not have.
-function numberText(value: unknown): string | null {
-  if (typeof value === 'number') {
-    return Number.isInteger(value) && !Number.isSafeInteger(value) ? `≈ ${value.toExponential()}` : String(value)
-  }
-  // A float that JSON cannot carry arrives as a tag: nan, +inf or -inf. Python writes no plus sign.
+// Parsing JSON can round an integer or turn it into infinity. Real infinities
+// in the model are tagged strings, so they remain distinct from overflow.
+const unsafeWhole = (value: number) => Number.isInteger(value) && !Number.isSafeInteger(value)
+
+function digits(value: number): string {
+  if (!Number.isFinite(value)) return value < 0 ? '-overflow' : 'overflow'
+  if (Object.is(value, -0)) return '-0'
+  return unsafeWhole(value) ? value.toExponential() : String(value)
+}
+
+/** An integer, or a literal whose whole float and integer spellings parsed alike. */
+export function integerText(value: number): string {
+  return unsafeWhole(value) ? `≈ ${digits(value)}` : digits(value)
+}
+
+function fractionText(numerator: number, denominator: number): string {
+  const text = `${digits(numerator)}/${digits(denominator)}`
+  return Number.isSafeInteger(numerator) && Number.isSafeInteger(denominator) ? text : `≈ ${text}`
+}
+
+// Both components are floats by schema, even if their values happen to be whole.
+function floatText(value: unknown): string | null {
+  if (typeof value === 'number') return digits(value)
   return isTagged(value) && typeof value.float === 'string' ? value.float.replace(/^\+/, '') : null
 }
 
@@ -81,11 +95,12 @@ function literalText(value: unknown): string {
   if (value === null) return 'None'
   if (typeof value === 'boolean') return value ? 'True' : 'False'
   if (typeof value === 'string') return JSON.stringify(value)
-  const number = numberText(value)
+  if (typeof value === 'number') return integerText(value)
+  const number = floatText(value)
   if (number !== null) return number
   if (isTagged(value)) {
-    const real = numberText(value.real)
-    const imaginary = numberText(value.imag)
+    const real = floatText(value.real)
+    const imaginary = floatText(value.imag)
     // Only a negative imaginary part brings its own sign.
     if (real !== null && imaginary !== null) return `(${real}${imaginary.startsWith('-') ? '' : '+'}${imaginary}j)`
   }
@@ -105,7 +120,9 @@ export function valueText(value: Value): string {
       return typeof value.dtype === 'string' ? `${text} (${value.dtype})` : text
     }
     case 'fraction':
-      return `${String(value.numerator)}/${String(value.denominator)}`
+      return typeof value.numerator === 'number' && typeof value.denominator === 'number'
+        ? fractionText(value.numerator, value.denominator)
+        : '?'
     case 'summary': {
       const { shape } = value
       const sizes = Array.isArray(shape) && shape.every((size): size is number => typeof size === 'number')
@@ -120,13 +137,15 @@ export function valueText(value: Value): string {
   }
 }
 
+// Group only safe integer parts. When either is unsafe the export's floating
+// rate is a better approximation than dividing the two rounded integers.
 const grouped = (integer: number) => integer.toLocaleString('en-US')
 
 /** A rate in hertz. Only an integer or Fraction rate is exact, and only those are shown as one. */
 export function rateText(rate: number, exact: ExactRate | null): string {
+  if (!Number.isFinite(rate)) return `${digits(rate)} Hz`
   if (!exact) return `${rate} Hz (float)`
   const { numerator, denominator } = exact
-  // An exact rate whose integers did not survive JSON is no longer exact here.
   if (!Number.isSafeInteger(numerator) || !Number.isSafeInteger(denominator)) return `≈ ${rate} Hz`
   return denominator === 1 ? `${grouped(numerator)} Hz` : `${grouped(numerator)}/${grouped(denominator)} Hz`
 }

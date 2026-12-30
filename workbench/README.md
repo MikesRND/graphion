@@ -40,14 +40,18 @@ automatically with signal flow from left to right.
 - Click a block, a port or a wire to see its facts in the inspector beside
   the diagram. A block shows its class, context, Params, Controls, ports
   and State. A port shows its dtype, shape, rate and storage role. A wire
-  shows both ends and their channel ranges. A fact drawn as a link selects
-  the item it names. Press Escape or click the empty canvas to clear the
-  selection.
+  shows both ends and their channel ranges. Click anywhere in a linked
+  row to inspect the item it names. Press Escape or click the empty canvas
+  to clear the selection.
 - Click the chevron on a double-outlined block to open it, or select the
   block and use Open in the inspector. The block's own ports appear at the
-  edges of the diagram. Use the breadcrumbs above the diagram to return to
-  any ancestor. The browser's Back and Forward buttons also work.
+  edges of the diagram. Use an ancestor breadcrumb to return to that
+  scope. Click the current breadcrumb to inspect the scope itself, including
+  the root. The browser's Back and Forward buttons also work.
 - Tab reaches every block and chevron, and Enter acts on the one in focus.
+  Use a block's inspector rows to reach its ports and a port's rows to
+  reach its connections. Clearing from the inspector focuses the current
+  breadcrumb.
 - Each wire is one recorded connection. A range such as `[2:4]` selects
   source rows. An arrow shows placement at the destination, as in
   `all → [2:4]` or `[0:2] → [2:4]`.

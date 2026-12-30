@@ -82,10 +82,21 @@ describe('readStructure', () => {
     ['Block record 2 .* incomplete', (raw: Json) => (raw.description.blocks[2].parameters = [])],
     ['Block record 4 .* incomplete', (raw: Json) => delete raw.description.blocks[4].declarations[0].kind],
     ['Block record 4 .* incomplete', (raw: Json) => (raw.description.blocks[4].declarations[1].value_type = 'Array')],
+    ['Block record 0 .* incomplete', (raw: Json) => (raw.description.blocks[0].context.dtype = null)],
+    ['Block record 0 .* incomplete', (raw: Json) => delete raw.description.blocks[0].context.rate_exact.denominator],
     ['Unresolved record 0 .* incomplete', (raw: Json) => (raw.description.unresolved = [null])],
     [
+      'Unresolved record 0 .* incomplete',
+      (raw: Json) => (raw.description.unresolved = [{ path: 'root', declaration: null, fact: 'topology' }]),
+    ],
+    [
       'Unresolved record 1 .* incomplete',
-      (raw: Json) => (raw.description.unresolved = [{ path: 'root', fact: 'topology' }, { path: 'root' }]),
+      (raw: Json) => {
+        raw.description.unresolved = [
+          { path: 'root', declaration: null, fact: 'topology', reason: 'Open.' },
+          { path: 'root' },
+        ]
+      },
     ],
     ['Connection record 2 .* incomplete', (raw: Json) => delete raw.description.connections[2].source.port],
   ])('refuses a version 3 document: %s', (message, damage) => {

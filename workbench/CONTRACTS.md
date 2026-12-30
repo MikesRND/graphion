@@ -98,8 +98,10 @@ path instead. The server skips symbolic links elsewhere in the build.
 The page refuses a document whose `description.schema_version` is not `3` and
 shows the reason instead of a diagram. It also refuses a block record
 without a path, a definition, `parameters`, children or declarations with a
-name, a kind and a value type, and an unresolved record without a path and
-a fact. The message gives the record's place in its list.
+name, a kind and a value type. A block's context must be null or carry
+the rate, its exact form or null, `n`, `channels`, `dtype` and `xp`. An unresolved
+record needs a path, a declaration name or null, a fact and a reason.
+The message gives the record's place in its list.
 
 ## Hierarchy navigation
 
@@ -111,9 +113,12 @@ Malformed fragments, unknown paths and links to leaves return to `#root`.
 
 Links percent-encode each [path component](../docs/reference/introspection.md#root-record)
 after Graphion escapes the registration name. Breadcrumbs show the original
-names and link to every ancestor. A composite block has a double outline
-and carries an enter control beside its name: a link, marked by a chevron,
-that opens it. Leaves and boundary ports have no links. A block whose name
+names and link to every ancestor. The current breadcrumb is a button that
+selects the scope's block without changing the address or browser history.
+It works even for a root with no ports or wires.
+
+A composite block has a double outline. A chevron beside its name links
+to its scope. Leaves and boundary ports have no links. A block whose name
 is not well-formed Unicode cannot be written into an address. It is drawn
 without a link and its scope cannot be opened. Following a link or using
 browser history changes the diagram without fetching another document. A
@@ -128,8 +133,9 @@ ignores the second click of a double click, so a double click or a double
 tap opens one level. A drag or a pinch that starts on a link pans or zooms
 the diagram and opens nothing. Keyboard focus on a link pans its block
 into view when any of it is hidden. The focus margin shrinks to show the
-whole block when space is tight. If the block itself is too large, the
-view shows its top left corner so the name stays visible.
+whole block when space is tight. When the block cannot fit, the diagram
+shows the focused control. For the body this means its top left corner
+and name. For the enter link it means the chevron.
 
 Each scope shows its direct children and the connections it owns. Its own
 inputs supply signals on the left and its outputs receive signals on the
@@ -171,16 +177,22 @@ type Intent = { type: 'select'; item: Selection } | { type: 'clear' }
 
 | Action | Result |
 | --- | --- |
+| Activate the current breadcrumb | Selects the scope's block |
 | Click or tap a block away from its ports and its enter control | Selects the block |
 | Click or tap a port's name or dot | Selects the port |
 | Click or tap one of the scope's own ports at the edge of the diagram | Selects that port of the scope's block |
 | Click or tap a wire or its label | Selects the connection |
 | Click or tap the empty canvas, press Escape, or use the inspector's clear button | Clears the selection |
 
-A drag pans wherever it starts and selects nothing. The second click of a
-double click is ignored. A port is the same item on its block and at the
-edge of that block's own diagram, and is marked in both. A selected wire is
-drawn over the wires that share part of its route. An item that the
+A drag on the diagram pans wherever it starts and selects nothing. For
+selection and navigation, only the first click acts when the browser
+counts a double or triple click, even if the next click lands in another
+view or on a new row. Keyboard activation and repeated zoom presses still
+work.
+
+A port is the same item on its block and at the edge of that block's own
+diagram, and is marked in both. A selected wire is drawn over the wires
+that share part of its route and takes the click there. An item that the
 current scope does not draw stays selected and is marked nowhere.
 
 Each block and each of the scope's own ports is a tab stop that selects on
@@ -206,15 +218,17 @@ path. A port shows the records of its own declaration. A wire shows
 `channels` records of the block that owns it. A group with no facts is
 left out, as are the context and storage roles of a block that has none.
 
-A fact that names another item is a button that selects it. A wire's owner
-is one of them, which is how the root block itself is selected. A selected
-composite also has an Open link with the same address as its enter control,
-unless that composite is the scope on screen. The link keeps its size at
-any zoom.
+A fact that names another item selects it from anywhere in its row. The
+button's accessible name includes the label and the value, so inputs with
+the same dtype and shape can be distinguished. A selected composite has
+an Open link with the same address as its enter control unless that
+composite is the current scope. The link keeps its size at any zoom.
 
-Each selection is announced to assistive technology. A press on one of the
-inspector's own buttons moves focus to the new title, or to the inspector
-once nothing is selected, and not back to the top of the page.
+Each selection is announced to assistive technology. The inspector starts
+a new item at the top. Following a focused inspector row moves focus to the
+new title. Clearing while the inspector holds focus moves focus to the
+current breadcrumb, even when the inspector disappears. Escape in the
+diagram leaves focus there.
 
 The page [refuses a document](#launch) whose block or unresolved records
 lack what the inspector indexes into. If a record still cannot be read
@@ -229,14 +243,19 @@ Values use the model's own notation.
 | Channel range | `[2:4]` for half-open rows, `all` for a whole port. A connection's rows read as its [label](#drawing) does. |
 | Rate | `1,024,000 Hz` or `64,000/3 Hz` when exact. A floating rate reads `44100 Hz (float)`. |
 | Literal value | Python's spelling for `None`, `True`, `"hann"`, `(1+2j)`, `nan` and `inf`. A NumPy scalar adds its dtype, as in `3 (<i8)`. |
-| Number | As JSON carries it. A whole float reads as an integer does, so `10.0` reads `10` beside its type. An integer beyond 2^53 has lost digits in JSON and reads as an approximation, as in `≈ 9.223372036854776e+18`. An exact rate with such an integer reads `≈` and its float. |
+| Number | A whole float such as `10.0` reads `10`. Where an integer is possible, magnitudes of 2^53 or more carry `≈`, as in `≈ 9.223372036854776e+18`. An exact rate with an unsafe numerator or denominator reads `≈` and its floating rate. Numeric overflow reads `overflow` or `-overflow`. |
 | Array value | Its dtype and shape, as in `<f8 array (101,)`. Its contents are not in the document. |
 | Opaque value | `opaque` and its type, as in `opaque builtins.tuple`. |
 | Type | `Array`, a built-in's bare name such as `int`, or a module and name. |
 
+JSON parsing can round large integers. A plain whole-number literal could
+also have been a float, so the same warning applies to both. The schema
+identifies complex components as floats. They keep their signs and take
+no approximation mark. Strings retain repeated spaces.
+
 On a window wider than 720 px the inspector is a column 320 px wide beside
 the diagram. It is there whether or not anything is selected, so selecting
-never moves or resizes the diagram. On a narrower window it takes up to
+never moves or resizes the diagram. At 720 px or less it takes up to
 45% of the height below the diagram only while something is selected. The
 diagram resizes with it, and a fitted diagram fits the room that is left.
 
@@ -339,16 +358,17 @@ drawing beyond 100%. Each scope starts fitted. Resizing keeps it fitted
 until the reader pans or zooms. Fit resumes that behaviour for this scope.
 With navigation enabled the view remembers each scope's manual pan and zoom
 until the view is destroyed. Returning to a fitted scope fits it to the
-current container size. Returning to a remembered view that would show
-none of the scope's nodes fits the scope instead. Reloading keeps the path
-and starts fitted.
+current container size. On resize or return to a scope, a manual view
+that would show no part of any block or boundary port starts following
+Fit again. Reloading keeps the path and starts fitted.
 
 ### Inspection
 
 The inspector view is `mountInspector(host, { send, linkTo })`. It draws an
 `Inspection` or, for `null`, a hint that nothing is selected. The page
 builds the data with `inspect(structure, selection)`, which answers `null`
-for an item the document does not have.
+for an item the document does not have. It checks that fact labels,
+values and any notes are strings before the page commits a selection.
 
 | Field | Meaning |
 | --- | --- |
