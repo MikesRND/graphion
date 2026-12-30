@@ -32,6 +32,10 @@ function breadcrumbs(trail: string[], send: (intent: Intent) => void) {
   current.type = 'button'
   current.setAttribute('aria-current', 'page')
   current.setAttribute('aria-label', `Inspect ${blockName(scope)}`)
+  // Navigation and Clear move focus here while Enter may still be held.
+  current.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && event.repeat) event.preventDefault()
+  })
   current.addEventListener(
     'click',
     singleClick(() => send({ type: 'select', item: { kind: 'block', path: scope } })),
@@ -55,6 +59,10 @@ function breadcrumbs(trail: string[], send: (intent: Intent) => void) {
 }
 
 function report(error: unknown) {
+  // Keep the current breadcrumb focusable so Shift+Tab still reaches the way back.
+  const current = crumbs.querySelector('button')
+  current?.setAttribute('aria-disabled', 'true')
+  current?.focus()
   views.hidden = true
   status.hidden = false
   status.setAttribute('role', 'alert')
@@ -75,6 +83,8 @@ async function open(): Promise<void> {
   /** The scope on screen, once one has been drawn. */
   let shown: string | undefined
   function send(intent: Intent) {
+    // No selection or clear can be shown during an error, including a global Escape.
+    if (views.hidden) return
     const next = reduce(structure, workspace, intent)
     if (next === workspace) return
     try {

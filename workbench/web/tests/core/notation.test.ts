@@ -99,6 +99,20 @@ describe('types, dtypes and rates', () => {
 })
 
 describe('values', () => {
+  // Start with Python-sized integers in JSON. Stringifying an already overflowed number would give null.
+  const huge = '1' + '0'.repeat(400)
+  const rounded = '9007199254740993'
+  test.each([
+    [huge, '3', 'overflow/3'],
+    ['-' + huge, '3', '-overflow/3'],
+    ['1', huge, '1/overflow'],
+    [huge, rounded, 'overflow/(≈ 9.007199254740992e+15)'],
+    [rounded, huge, '(≈ 9.007199254740992e+15)/overflow'],
+  ])('fraction overflow reads $2', (top, bottom, expected) => {
+    const value = JSON.parse(`{"kind":"fraction","numerator":${top},"denominator":${bottom}}`)
+    expect(valueText(value)).toBe(expected)
+  })
+
   test.each<[Record<string, unknown> & { kind: string }, string]>([
     [{ kind: 'literal', value: null }, 'None'],
     [{ kind: 'literal', value: true }, 'True'],

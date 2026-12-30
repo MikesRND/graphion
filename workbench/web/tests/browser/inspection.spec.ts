@@ -857,6 +857,30 @@ test('non-text facts fail before React renders or the selection changes', async 
   await expect(inspector(page).locator('h2')).toHaveText('stim')
 })
 
+test('a rejected inspector row cannot take focus from the next diagram selection', async ({ page }) => {
+  const structure = readStructure(loadFixture('ddc'))
+  const dut = structure.description.blocks.find((record) => record.path === 'root/dut')!
+  // The bands port is readable. Its Block row reaches a damaged declaration on another port.
+  Object.assign(
+    dut.declarations.find((declaration) => declaration.name === 'x')!,
+    { shape: [null] },
+  )
+  await page.route('**/structure.json', (route) => route.fulfill({ json: structure }))
+  await page.goto(url + '#root/dut')
+  await port(page, 'root/dut', 'bands').click()
+  await inspector(page).getByRole('button', { name: 'Block root/dut' }).press('Enter')
+  await expect(page.getByRole('alert')).toContainText('cannot be read')
+  const nav = page.getByRole('navigation')
+  const current = nav.getByRole('button')
+  await expect(current).toHaveAttribute('aria-disabled', 'true')
+  await expect(current).toBeFocused()
+  await nav.getByRole('link', { name: 'root' }).click()
+  await expect(subtitle(page)).toHaveText('Output of dut')
+  await body(page, 'stim').click(TITLE)
+  await expect(inspector(page).locator('h2')).toHaveText('stim')
+  await expect(body(page, 'stim')).toBeFocused()
+})
+
 test('the inspector starts a new item at the top and keeps diagram focus', async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 430 })
   await page.goto(url)

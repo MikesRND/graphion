@@ -187,8 +187,12 @@ type Intent = { type: 'select'; item: Selection } | { type: 'clear' }
 A drag on the diagram pans wherever it starts and selects nothing. For
 selection and navigation, only the first click acts when the browser
 counts a double or triple click, even if the next click lands in another
-view or on a new row. Keyboard activation and repeated zoom presses still
-work.
+view or on a new row. This includes a breadcrumb trail that scrolls
+between taps. Zoom buttons still accept repeated presses.
+
+After navigation or Clear moves focus to the current breadcrumb, holding
+Enter does not also inspect that scope. Release Enter and press it again
+to inspect the scope.
 
 A port is the same item on its block and at the edge of that block's own
 diagram, and is marked in both. A selected wire is drawn over the wires
@@ -225,15 +229,22 @@ an Open link with the same address as its enter control unless that
 composite is the current scope. The link keeps its size at any zoom.
 
 Each selection is announced to assistive technology. The inspector starts
-a new item at the top. Following a focused inspector row moves focus to the
-new title. Clearing while the inspector holds focus moves focus to the
-current breadcrumb, even when the inspector disappears. Escape in the
-diagram leaves focus there.
+a new item at the top. If the inspector has focus when a new selection
+is accepted, focus moves to the new title. A failed request cannot move
+focus on a later selection. Clearing while the inspector holds focus moves
+focus to the current breadcrumb, even when the inspector disappears.
+Escape in the diagram leaves focus there.
 
 The page [refuses a document](#launch) whose block or unresolved records
 lack what the inspector indexes into. If a record still cannot be read
 when it is selected, the page says so in place of the diagram and the
-selection stays as it was. Opening a scope brings the diagram back.
+selection stays as it was.
+
+While an error replaces the workspace, selection and clearing are
+unavailable, including Escape. The current breadcrumb stays focusable
+and is marked unavailable. Below the root, Shift+Tab reaches the nearest
+ancestor link. Opening a working scope restores inspection with the previous
+selection.
 
 Values use the model's own notation.
 
@@ -244,6 +255,7 @@ Values use the model's own notation.
 | Rate | `1,024,000 Hz` or `64,000/3 Hz` when exact. A floating rate reads `44100 Hz (float)`. |
 | Literal value | Python's spelling for `None`, `True`, `"hann"`, `(1+2j)`, `nan` and `inf`. A NumPy scalar adds its dtype, as in `3 (<i8)`. |
 | Number | A whole float such as `10.0` reads `10`. Where an integer is possible, magnitudes of 2^53 or more carry `≈`, as in `≈ 9.223372036854776e+18`. An exact rate with an unsafe numerator or denominator reads `≈` and its floating rate. Numeric overflow reads `overflow` or `-overflow`. |
+| Fraction | `3/4`, or `≈ 9.007199254740992e+15/2` if a finite part may have been rounded. If a part overflows, each part is shown separately, as in `-overflow/3`, `1/overflow` or `overflow/(≈ 9.007199254740992e+15)`. |
 | Array value | Its dtype and shape, as in `<f8 array (101,)`. Its contents are not in the document. |
 | Opaque value | `opaque` and its type, as in `opaque builtins.tuple`. |
 | Type | `Array`, a built-in's bare name such as `int`, or a module and name. |

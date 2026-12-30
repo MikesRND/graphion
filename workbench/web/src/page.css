@@ -91,8 +91,13 @@ nav a {
   outline-offset: -2px;
 }
 
-nav :is(a, button):hover,
-nav :is(a, button):focus-visible {
+nav button[aria-disabled='true'] {
+  color: #556172;
+  cursor: default;
+}
+
+nav :is(a, button:not([aria-disabled])):hover,
+nav :is(a, button:not([aria-disabled])):focus-visible {
   background: #eaf2fa;
   text-decoration: underline;
 }

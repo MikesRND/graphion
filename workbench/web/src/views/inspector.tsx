@@ -59,28 +59,22 @@ function FactRow({ fact, send }: { fact: Fact; send: InspectorOptions['send'] })
 interface InspectorProps extends InspectorOptions {
   host: ViewHost
   inspection: Inspection | null
+  focusTitle: boolean
 }
 
-function Inspector({ host, inspection, send, linkTo }: InspectorProps) {
+function Inspector({ host, inspection, focusTitle, send, linkTo }: InspectorProps) {
   const title = useRef<HTMLHeadingElement>(null)
   const previous = useRef<Selection | null>(null)
-  const focusTitle = useRef(false)
   useLayoutEffect(() => {
     const item = inspection?.selection ?? null
     // A scope change may update the Open link without changing the selection.
     if (item && !sameItem(item, previous.current)) {
       host.container.scrollTop = 0
-      if (focusTitle.current) title.current?.focus({ preventScroll: true })
+      if (focusTitle) title.current?.focus({ preventScroll: true })
     }
     previous.current = item
-    focusTitle.current = false
-  }, [host, inspection])
+  }, [host, inspection, focusTitle])
 
-  // The row that had focus disappears when its destination replaces these facts.
-  const ask = (intent: Intent) => {
-    focusTitle.current = host.container.contains(host.window.document.activeElement)
-    send(intent)
-  }
   const href = inspection?.composite && linkTo?.(inspection.composite)
   return (
     <div className="wb-inspector" data-kind={inspection?.selection.kind}>
@@ -128,7 +122,7 @@ function Inspector({ host, inspection, send, linkTo }: InspectorProps) {
               <dl>
                 {group.facts.map((fact, index) => (
                   // The rows of a selected item have a fixed order.
-                  <FactRow key={index} fact={fact} send={ask} />
+                  <FactRow key={index} fact={fact} send={send} />
                 ))}
               </dl>
             </section>
@@ -145,7 +139,12 @@ function Inspector({ host, inspection, send, linkTo }: InspectorProps) {
 export function mountInspector(host: ViewHost, options: InspectorOptions): View<Inspection | null> {
   const root = createRoot(host.container)
   return {
-    update: (inspection) => root.render(<Inspector host={host} inspection={inspection} {...options} />),
+    update(inspection) {
+      // Sample focus when the page accepts an update, before React replaces the rows.
+      // A rejected request must leave no pending focus change for the next selection.
+      const focusTitle = host.container.contains(host.window.document.activeElement)
+      root.render(<Inspector host={host} inspection={inspection} focusTitle={focusTitle} {...options} />)
+    },
     destroy: () => root.unmount(),
   }
 }

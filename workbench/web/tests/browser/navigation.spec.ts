@@ -136,21 +136,69 @@ test('a direct link and a reload open the requested scope, while a leaf link ret
   await expect(page).toHaveURL(url + '#root')
 })
 
-test('a broken inner scope reports the bad connection and leaves a way back', async ({ page }) => {
-  const damaged = loadFixture('ddc')
-  const connection = ownedConnections(damaged, 'root/dut')[0]!
-  connection.source.port = 'missing'
-  await page.route('**/structure.json', (route) => route.fulfill({ json: damaged }))
-  await page.goto(url)
-  await expectScope(page, 'root')
-  await open(page, 'dut').click()
-  await expect(page.getByRole('alert')).toContainText(`${connection.source.path}.missing`)
-  await expect(page.getByRole('main')).toBeHidden()
-  await hierarchy(page).getByRole('link', { name: 'root' }).click()
-  await expectScope(page, 'root')
-  await expect(open(page, 'dut')).toBeInViewport()
-  await expect(page.getByRole('alert')).toBeHidden()
-})
+for (const action of ['Open', 'ancestor', 'Clear']) {
+  test(`holding Enter on ${action} cannot also inspect the newly focused breadcrumb`, async ({ page }) => {
+    const goingUp = action === 'ancestor'
+    await page.goto(goingUp ? url + '#root/dut' : url)
+    const selected = goingUp ? 'ddc0' : 'stim'
+    await body(page, selected).press('Enter')
+    const title = page.locator('#inspector h2')
+    await expect(title).toHaveText(selected)
+
+    const trigger = goingUp
+      ? hierarchy(page).getByRole('link', { name: 'root' })
+      : action === 'Open'
+        ? open(page, 'dut')
+        : page.getByRole('button', { name: 'Clear the selection' })
+    await trigger.focus()
+    await page.keyboard.down('Enter')
+    const name = action === 'Open' ? 'dut' : 'root'
+    await expect(hierarchy(page).getByRole('button', { name: `Inspect ${name}` })).toBeFocused()
+    // A second keydown before keyup is a repeat. A fresh press must still inspect.
+    await page.keyboard.down('Enter')
+    await page.keyboard.up('Enter')
+    await page.evaluate(() => new Promise(requestAnimationFrame))
+    if (action === 'Clear') await expect(title).toHaveCount(0)
+    else await expect(title).toHaveText(selected)
+    await page.keyboard.press('Enter')
+    await expect(title).toHaveText(name)
+  })
+}
+
+for (const action of ['Enter', 'Escape', 'click']) {
+  test(`a broken inner scope ignores ${action} and leaves a way back`, async ({ page }) => {
+    const damaged = loadFixture('ddc')
+    const connection = ownedConnections(damaged, 'root/dut')[0]!
+    connection.source.port = 'missing'
+    await page.route('**/structure.json', (route) => route.fulfill({ json: damaged }))
+    await page.goto(url)
+    await expectScope(page, 'root')
+    await body(page, 'stim').press('Enter')
+    await open(page, 'dut').click()
+    await expect(page.getByRole('alert')).toContainText(`${connection.source.path}.missing`)
+    await expect(page.getByRole('main')).toBeHidden()
+    const current = hierarchy(page).getByRole('button')
+    await expect(current).toHaveAttribute('aria-disabled', 'true')
+    await expect(current).toBeFocused()
+    if (action === 'click') {
+      // Playwright's locator.click() respects aria-disabled. Send a real pointer press.
+      const at = await centre(current)
+      await page.mouse.click(at.x, at.y)
+    } else {
+      await page.keyboard.press(action)
+    }
+    await page.keyboard.press('Shift+Tab')
+    await expect(hierarchy(page).getByRole('link', { name: 'root' })).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expectScope(page, 'root')
+    await expect(open(page, 'dut')).toBeInViewport()
+    await expect(page.getByRole('alert')).toBeHidden()
+    await expect(page.locator('#inspector h2')).toHaveText('stim')
+    await expect(current).toBeEnabled()
+    await current.click()
+    await expect(page.locator('#inspector h2')).toHaveText('root')
+  })
+}
 
 test('escaped names remain a single breadcrumb and leave room for the link icon', async ({ page }) => {
   const structure = loadFixture('time-domain')
@@ -412,6 +460,35 @@ test.describe('by touch', () => {
     await open(page, 'dut').tap()
     await expectScope(page, 'root/dut')
     await hierarchy(page).getByRole('link', { name: 'root' }).tap()
+    await expectScope(page, 'root')
+  })
+
+  test('a double tap cannot climb two ancestors when the breadcrumb trail scrolls', async ({ page }) => {
+    // The long final name scrolls the trail. Once it disappears, root moves under the finger.
+    const json = JSON.stringify(model).replaceAll('root/dut/ddc0', 'root/dut/channelizer_0')
+    await page.route('**/structure.json', (route) => route.fulfill({ body: json, contentType: 'application/json' }))
+    await page.setViewportSize({ width: 350, height: 800 })
+    await page.goto(url + '#root/dut/channelizer_0')
+    const session = await page.context().newCDPSession(page)
+    const at = await centre(hierarchy(page).getByRole('link', { name: 'dut', exact: true }))
+    const now = Date.now() / 1000
+    await tap(session, at, now)
+    await expect(page.locator('[data-scope]')).toHaveAttribute('data-scope', 'root/dut')
+    const root = hierarchy(page).getByRole('link', { name: 'root' })
+    expect(await root.evaluate((link, { x, y }) => link === document.elementFromPoint(x, y), at)).toBe(true)
+    await root.evaluate((link) => {
+      link.addEventListener(
+        'click',
+        (event) => {
+          if (event instanceof MouseEvent) document.body.dataset.tapCount = String(event.detail)
+        },
+        { once: true },
+      )
+    })
+    await tap(session, at, now + 0.15)
+    await expect(page.locator('body')).toHaveAttribute('data-tap-count', '2')
+    await expect(page).toHaveURL(url + '#root/dut')
+    await tap(session, at, now + 5)
     await expectScope(page, 'root')
   })
 

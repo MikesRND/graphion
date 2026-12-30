@@ -81,6 +81,11 @@ export function integerText(value: number): string {
 }
 
 function fractionText(numerator: number, denominator: number): string {
+  if (!Number.isFinite(numerator) || !Number.isFinite(denominator)) {
+    // An overflow has no numeric approximation. The other part may still be rounded.
+    const part = (value: number) => (unsafeWhole(value) ? `(${integerText(value)})` : digits(value))
+    return `${part(numerator)}/${part(denominator)}`
+  }
   const text = `${digits(numerator)}/${digits(denominator)}`
   return Number.isSafeInteger(numerator) && Number.isSafeInteger(denominator) ? text : `≈ ${text}`
 }
