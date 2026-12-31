@@ -167,6 +167,12 @@ TypeScript, runs the headless tests under Node, builds the page and then
 drives Chrome. The extra models check an external input and a wire that
 spans two producers. They are only available to the tests.
 
+The Chrome checks include the [readability rules](CONTRACTS.md#readability)
+for the four example topologies and for the DDC expanded and entered. Each
+of those ten scenes leaves a screenshot in
+`workbench/web/tests/browser/results/review`. Compare them after changing
+a size, a spacing or a style.
+
 ## Work on the page
 
 The page's source is in `workbench/web`.
