@@ -171,11 +171,13 @@ button.wb-port-name,
   right: 2px;
 }
 
+/* Flush left under the title line and below its 24 px controls. A long class
+   name passes under both of them. */
 .wb-subtitle {
   position: absolute;
   left: var(--block-padding);
   right: var(--block-padding);
-  top: 26px;
+  top: 29px;
   font: var(--subtitle-font);
   line-height: 14px;
   color: #556172;

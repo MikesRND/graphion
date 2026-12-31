@@ -21,8 +21,12 @@ export const BLOCK = {
   padding: 12,
   /** Two 24 px controls flank the title, each with a 4 px gap. */
   control: 28,
-  /** The title and subtitle lines above the port rows. */
-  header: 46,
+  /**
+   * Everything above the port rows: 5 units clear, the 24 unit title line with its
+   * controls, the 14 unit class line and 6 units clear. The class line starts below
+   * the controls, so neither covers any of it.
+   */
+  header: 49,
   /** The expanded header is inset from the outline. */
   inset: 2,
   /** One row per input and output, paired left and right. */

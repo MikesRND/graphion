@@ -163,7 +163,7 @@ test('Back and Forward restore each manual view and Fit follows the current canv
   await open(page, 'dut').click()
   await expectScope(page, 'root/dut')
   expect(await viewport(page)).not.toBe(inside)
-  for (const node of await page.locator('[data-node]').all()) await expect(node).toBeInViewport({ ratio: 1 })
+  for (const node of await page.locator('[data-node]').all()) await expect(node).toBeInViewport({ ratio: WHOLE })
 })
 
 test('a direct link and a reload open the requested scope, while a leaf link returns to root', async ({ page }) => {
