@@ -235,6 +235,51 @@ test('a press on a block selects it without opening it, and both ways in leave t
   await expect(inspector(page)).toHaveText('Select a block, a port or a wire to see its facts.')
 })
 
+for (const kind of ['block', 'port', 'wire']) {
+  test(`a hidden ${kind} marks its nearest visible composite without selecting it`, async ({ page }) => {
+    const branch = 'root/dut/ddc1'
+    await page.goto(url + '#' + branch)
+    await expect(scope(page)).toHaveAttribute('data-scope', branch)
+    if (kind === 'block') await body(page, 'fir').click(TITLE)
+    else if (kind === 'port') await port(page, branch + '/fir', 'y').click()
+    else {
+      const id = await page.locator('path[data-wire]').first().getAttribute('data-wire')
+      const point = await onWire(page, id!)
+      await page.mouse.click(point.x, point.y)
+    }
+    const panel = inspector(page).locator('.wb-inspector')
+    await expect(panel).toHaveAttribute('data-kind', kind)
+    const original = await shown(page)
+    const mark = page.locator('.wb-contains-selection')
+    const up = (name: string) => page.getByRole('navigation').getByRole('link', { name, exact: true }).click()
+    await up('dut')
+    await expect(mark).toHaveAttribute('data-node', branch)
+    await expect(mark).toHaveCSS('outline-style', 'dashed')
+    await expect(body(page, 'ddc1')).toHaveAccessibleDescription('Contains the selection')
+    await expect(body(page, 'ddc1')).toHaveAttribute('aria-current', 'false')
+    expect(await shown(page)).toEqual(original)
+    await up('root')
+    await expect(mark).toHaveAttribute('data-node', 'root/dut')
+    expect(await shown(page)).toEqual(original)
+    await enter(page, 'dut').click()
+    await enter(page, 'ddc0').click()
+    await expect(scope(page)).toHaveAttribute('data-scope', 'root/dut/ddc0')
+    await expect(mark).toHaveCount(0)
+    expect(await shown(page)).toEqual(original)
+    await page.goBack()
+    await expect(mark).toHaveAttribute('data-node', branch)
+    await enter(page, 'ddc1').click()
+    await expect(scope(page)).toHaveAttribute('data-scope', branch)
+    await expect(mark).toHaveCount(0)
+    await expect(page.locator('.wb-selected')).toHaveCount(1)
+    expect(await shown(page)).toEqual(original)
+    await up('root')
+    await expect(mark).toHaveCount(1)
+    await page.keyboard.press('Escape')
+    await expect(mark).toHaveCount(0)
+  })
+}
+
 test("a port is one item on its block and at the edge of its block's own diagram", async ({ page }) => {
   await page.goto(url)
   await port(page, 'root/dut', 'bands').click()
@@ -464,6 +509,41 @@ test('unresolved facts show on the block, the port and the wire they apply to', 
   await body(page, 'stim').click(TITLE)
   await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim')
   await expect(open).toHaveCount(0)
+})
+
+test('recover from an unreadable item at the root by keyboard or pointer, in the same snapshot', async ({ page }) => {
+  const structure = readStructure(loadFixture('ddc'))
+  const dut = structure.description.blocks.find((record) => record.path === 'root/dut')!
+  Object.assign(dut.storage!, { bands: { invalid: true } })
+  let reads = 0
+  await page.route('**/structure.json', (route) => {
+    reads++
+    return route.fulfill({ json: structure })
+  })
+  await page.goto(url)
+  await body(page, 'stim').click(TITLE)
+  const current = page.getByRole('navigation').getByRole('button')
+  const back = page.getByRole('button', { name: 'Back to diagram' })
+  for (const keyboard of [true, false]) {
+    await port(page, 'root/dut', 'bands').click()
+    await expect(page.getByRole('alert')).toContainText('cannot be read')
+    await expect(current).toBeFocused()
+    await page.keyboard.press('Escape')
+    if (keyboard) {
+      await page.keyboard.press('Tab')
+      await expect(back).toBeFocused()
+      await page.keyboard.press('Enter')
+    } else await back.click()
+    await expect(current).toBeFocused()
+    await expect(current).toBeEnabled()
+    await expect(page.getByRole('alert')).toBeHidden()
+    await expect(body(page, 'stim')).toHaveAttribute('aria-current', 'true')
+    await expect(inspector(page).locator('h2')).toHaveText('stim')
+    await expect(page).toHaveURL(url)
+  }
+  expect(reads).toBe(1)
+  await current.click()
+  await expect(inspector(page).locator('h2')).toHaveText('root')
 })
 
 test('a record that cannot be read is reported, and the selection stays as it was', async ({ page }) => {
@@ -731,10 +811,12 @@ test.describe('in a foreign frame', () => {
     await expect(frame.locator('.wb-selected')).toHaveCount(1)
     await page.evaluate(() => window.harness.select({ kind: 'block', path: 'root/dut/ddc1/fir' }))
     await expect(frame.locator('.wb-selected')).toHaveCount(0)
+    await expect(node(frame, 'root/dut')).toContainClass('wb-contains-selection')
     expect(await viewport(frame)).toBe(chosen)
 
     // Rebuilt in another frame from copies, the view marks the same selection.
     await page.evaluate(() => window.harness.select({ kind: 'port', path: 'root/stim', port: 'y' }))
+    await expect(frame.locator('.wb-contains-selection')).toHaveCount(0)
     expect(await page.evaluate(() => window.harness.rebuild())).toBe(0)
     const rebuilt = page
       .frames()

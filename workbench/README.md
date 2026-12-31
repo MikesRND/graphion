@@ -47,7 +47,14 @@ automatically with signal flow from left to right.
   block and use Open in the inspector. The block's own ports appear at the
   edges of the diagram. Use an ancestor breadcrumb to return to that
   scope. Click the current breadcrumb to inspect the scope itself, including
-  the root. The browser's Back and Forward buttons also work.
+  the root. The browser's Back and Forward buttons also work. The tab
+  title shows the path to the current scope.
+- The inspector keeps the same item as you navigate. A dashed blue outline
+  marks the composite that contains it when the item is hidden inside.
+  For example, select `fir` inside `dut/ddc1` and return to `root`. Follow
+  the dashed outlines on `dut` and then `ddc1` to find `fir` again.
+  If an item's facts cannot be read, use **Back to diagram** to return
+  to the last good selection.
 - Tab reaches every block and chevron, and Enter acts on the one in focus.
   Use a block's inspector rows to reach its ports and a port's rows to
   reach its connections. Clearing from the inspector focuses the current

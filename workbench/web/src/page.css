@@ -161,3 +161,19 @@ nav button:focus-visible {
   padding: 24px;
   text-align: center;
 }
+
+#status button {
+  display: block;
+  margin: 16px auto 0;
+  padding: 8px 12px;
+  border: 1px solid #245f92;
+  border-radius: 5px;
+  background: #fff;
+  color: #245f92;
+  font: inherit;
+  cursor: pointer;
+}
+
+#status button:hover {
+  background: #eaf2fa;
+}

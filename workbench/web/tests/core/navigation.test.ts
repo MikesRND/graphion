@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { scopeHref, scopeLink, scopeTrail } from '../../src/core/navigation'
+import { canOpen, scopeHref, scopeLink, scopePath, scopeTrail } from '../../src/core/navigation'
 import { blockName } from '../../src/core/scene'
 import { readStructure } from '../../src/core/structure'
 import { block, loadFixture, scopes } from '../fixtures'
@@ -8,9 +8,11 @@ const raw = loadFixture('ddc')
 const structure = readStructure(raw)
 
 test('every DDC composite has a link back to exactly its ancestors and itself', () => {
-  expect(scopeTrail(structure, '')).toEqual(['root'])
+  expect(scopePath('')).toBe('root')
   for (const path of scopes(raw)) {
-    const trail = scopeTrail(structure, scopeHref(path))!
+    expect(scopePath(scopeHref(path))).toBe(path)
+    expect(canOpen(structure, path)).toBe(true)
+    const trail = scopeTrail(path)
     expect(trail[0]).toBe('root')
     expect(trail.at(-1)).toBe(path)
     trail.slice(1).forEach((child, index) => expect(block(raw, trail[index]!).children).toContain(child))
@@ -24,18 +26,23 @@ test('address escaping and registration name escaping are independent', () => {
   block(model, 'root/dut').path = path
   const href = scopeHref(path)
   expect(href).toBe('#root/a~1b~0c%20%23%CE%94%2520')
-  expect(scopeTrail(readStructure(model), href)?.map(blockName)).toEqual(['root', 'a/b~c #Δ%20'])
+  expect(scopePath(href)).toBe(path)
+  expect(canOpen(readStructure(model), path)).toBe(true)
+  expect(scopeTrail(path).map(blockName)).toEqual(['root', 'a/b~c #Δ%20'])
 })
 
-test.each(['#other', '#root/missing', '#root/stim', '#root/dut/ddc1/fir', '#root/%zz'])(
-  'refuse an unknown scope, a leaf or a malformed link %s',
-  (hash) => expect(scopeTrail(structure, hash)).toBeNull(),
+test.each(['other', 'root/missing', 'root/stim', 'root/dut/ddc1/fir'])(
+  'refuse an unknown scope or a leaf %s',
+  (path) => expect(canOpen(structure, path)).toBe(false),
 )
+
+test('a malformed link has no path', () => expect(scopePath('#root/%zz')).toBeNull())
 
 test('a block record alone cannot make a path reachable', () => {
   const model = loadFixture('ddc')
   block(model, 'root').children = []
-  expect(scopeTrail(readStructure(model), '#root/dut/ddc1')).toBeNull()
+  expect(canOpen(readStructure(model), 'root/dut/ddc1')).toBe(false)
+  expect(canOpen(readStructure(model), 'root')).toBe(true)
 })
 
 test('a name that is not well-formed Unicode has no link, and every other block has its address', () => {

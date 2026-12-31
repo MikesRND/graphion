@@ -17,7 +17,7 @@ test('the launcher serves a page that draws the model under its own content poli
   expect(response!.headers()['content-security-policy']).toContain("script-src 'self'")
   await expect(page.locator('[data-node]')).toHaveCount(block(structure, 'root').children.length)
   await expect(page.locator('path[data-wire]')).toHaveCount(ownedConnections(structure, 'root').length)
-  await expect(page).toHaveTitle('TimeDomain · Graphion Workbench')
+  await expect(page).toHaveTitle('root · TimeDomain · Graphion Workbench')
   await expect(page.getByRole('status')).toBeHidden()
   await expect(page.locator('[data-node="root/filter"]')).toBeInViewport({ ratio: 1 })
   expect(problems).toEqual([])

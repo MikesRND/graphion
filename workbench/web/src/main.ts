@@ -2,14 +2,14 @@
 // receive a host and plain data, so they need no access to this page's globals.
 import './page.css'
 import { inspect, type Inspection } from './core/inspection'
-import { scopeHref, scopeLink, scopeTrail } from './core/navigation'
+import { scopeHref, scopeLink, scopePath, scopeTrail } from './core/navigation'
 import { blockName, projectScope, ROOT } from './core/scene'
 import { readStructure, StructureError } from './core/structure'
-import { EMPTY_WORKSPACE, reduce, type Intent } from './core/workspace'
+import { EMPTY_WORKSPACE, reduce, visibleAncestor, type Intent } from './core/workspace'
 import { scopeDrawings, type Drawing } from './layout/drawing'
 import { elkLayered } from './layout/elk'
 import { sizeScene } from './layout/metrics'
-import { singleClick } from './views/activation'
+import { scopeClick, singleClick } from './views/activation'
 import { mountDiagram } from './views/diagram'
 import type { ViewHost } from './views/host'
 import { mountInspector } from './views/inspector'
@@ -45,7 +45,7 @@ function breadcrumbs(trail: string[], send: (intent: Intent) => void) {
     const label = index === trail.length - 1 ? current : document.createElement('a')
     if (label instanceof HTMLAnchorElement) {
       label.href = scopeHref(path)
-      label.addEventListener('click', singleClick())
+      label.addEventListener('click', scopeClick(send, { type: 'up', path }))
     }
     label.textContent = blockName(path)
     item.append(label)
@@ -58,7 +58,7 @@ function breadcrumbs(trail: string[], send: (intent: Intent) => void) {
   revealScope()
 }
 
-function report(error: unknown) {
+function report(error: unknown, recover?: () => void) {
   // Keep the current breadcrumb focusable so Shift+Tab still reaches the way back.
   const current = crumbs.querySelector('button')
   current?.setAttribute('aria-disabled', 'true')
@@ -67,33 +67,53 @@ function report(error: unknown) {
   status.hidden = false
   status.setAttribute('role', 'alert')
   status.textContent = error instanceof Error ? error.message : String(error)
+  if (recover) {
+    const back = document.createElement('button')
+    back.type = 'button'
+    back.textContent = 'Back to diagram'
+    back.addEventListener('click', singleClick(recover))
+    status.append(back)
+  }
 }
 
 async function open(): Promise<void> {
   const response = await fetch('structure.json')
   if (!response.ok) throw new Error(`The Workbench server answered ${response.status} for the structure document.`)
   const structure = readStructure(await response.json())
-  const definition = structure.description.blocks[0]?.definition.qualname
-  if (definition) document.title = `${definition} · Graphion Workbench`
-  nav.querySelector('#model')!.textContent = definition ?? ROOT
+  const definition = structure.description.blocks[0]?.definition.qualname ?? ROOT
+  nav.querySelector('#model')!.textContent = definition
 
   // Views ask and the reducer answers. Nothing else writes the workspace.
   let workspace = EMPTY_WORKSPACE
   let facts: Inspection | null = null
-  /** The scope on screen, once one has been drawn. */
-  let shown: string | undefined
   function send(intent: Intent) {
-    // No selection or clear can be shown during an error, including a global Escape.
-    if (views.hidden) return
     const next = reduce(structure, workspace, intent)
     if (next === workspace) return
+    if (next.scope !== workspace.scope) {
+      // Only a new navigation adds history. Back, Forward and pasted links
+      // already have an entry and go through readAddress below.
+      window.history.pushState(null, '', scopeHref(next.scope))
+      workspace = next
+      void drawScope().catch(report)
+      return
+    }
+    // Selection and Clear are unavailable while an error replaces the views.
+    if (views.hidden) return
     try {
       // Read the facts before anything changes, so that a record nobody can read
       // leaves the workspace and every view as they were.
       facts = next.selection && inspect(structure, next.selection)
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
-      report(new StructureError(`The description's record of the selected item cannot be read. ${reason}`))
+      // An unreadable item leaves a working drawing and the last good facts.
+      // At the root there is no ancestor link to get back to them.
+      report(new StructureError(`The description's record of the selected item cannot be read. ${reason}`), () => {
+        status.hidden = true
+        views.hidden = false
+        const current = crumbs.querySelector('button')!
+        current.removeAttribute('aria-disabled')
+        current.focus()
+      })
       return
     }
     // Clearing hides the inspector on narrow screens. Move focus before its
@@ -109,9 +129,9 @@ async function open(): Promise<void> {
   // The selection belongs to the snapshot, not to a scope. It goes to the views
   // beside the drawing, and navigation leaves it alone.
   function showSelection() {
-    diagram.select(workspace.selection)
+    diagram.select(workspace.selection, visibleAncestor(structure, workspace))
     // A composite that is already on screen has no further way in.
-    inspector.update(facts && facts.composite === shown ? { ...facts, composite: null } : facts)
+    inspector.update(facts && facts.composite === workspace.scope ? { ...facts, composite: null } : facts)
     panel.container.classList.toggle('empty', !facts)
   }
   showSelection()
@@ -123,16 +143,24 @@ async function open(): Promise<void> {
   const layout = elkLayered()
   const requestDrawing = scopeDrawings((scope) => layout(sizeScene(projectScope(structure, scope), measure)))
 
-  async function navigate() {
-    let trail = scopeTrail(structure, window.location.hash)
-    if (!trail) {
+  function readAddress() {
+    const path = scopePath(window.location.hash)
+    const next = path === null ? null : reduce(structure, workspace, { type: 'enter', path })
+    if (!next || next.scope !== path) {
+      workspace = reduce(structure, workspace, { type: 'enter', path: ROOT })
       window.history.replaceState(null, '', scopeHref(ROOT))
-      trail = [ROOT]
+    } else {
+      workspace = next
     }
-    const scope = trail.at(-1)!
+    return drawScope()
+  }
+
+  async function drawScope() {
+    const trail = scopeTrail(workspace.scope)
+    document.title = `${trail.map(blockName).join(' / ')} · ${definition} · Graphion Workbench`
     let drawing: Drawing | undefined
     try {
-      drawing = await requestDrawing(scope)
+      drawing = await requestDrawing(workspace.scope)
     } catch (error) {
       breadcrumbs(trail, send)
       report(error)
@@ -143,14 +171,13 @@ async function open(): Promise<void> {
     views.hidden = false
     breadcrumbs(trail, send)
     diagram.update(drawing)
-    shown = scope
     showSelection()
   }
 
   // A later scope that cannot open says why in the page, as the first one does.
-  window.addEventListener('hashchange', () => void navigate().catch(report))
+  window.addEventListener('hashchange', () => void readAddress().catch(report))
   window.addEventListener('resize', revealScope)
-  await navigate()
+  await readAddress()
 }
 
 open().catch(report)

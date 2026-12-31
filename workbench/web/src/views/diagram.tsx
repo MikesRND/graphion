@@ -34,7 +34,7 @@ import { sameItem, type Intent, type Selection } from '../core/workspace'
 import type { Drawing, DrawnNode, DrawnWire, GraphPort } from '../layout/drawing'
 import { BLOCK, FONTS, LABEL } from '../layout/metrics'
 import { panToShow, showsNode, type Viewport } from '../layout/viewport'
-import { singleClick } from './activation'
+import { scopeClick, singleClick } from './activation'
 import type { View, ViewHost } from './host'
 import { wirePath } from './path'
 
@@ -47,11 +47,12 @@ interface Navigation {
 interface Interaction {
   scope: string
   selection: Selection | null
+  ancestor: string | null
   /** Absent in a diagram that only shows a drawing. Nothing in it can then be selected. */
   send: ((intent: Intent) => void) | undefined
 }
 
-const InteractionContext = createContext<Interaction>({ scope: '', selection: null, send: undefined })
+const InteractionContext = createContext<Interaction>({ scope: '', selection: null, ancestor: null, send: undefined })
 
 type DiagramNode = Node<{ node: DrawnNode; href: string | null }, 'node'>
 type DiagramWire = Edge<{ wire: DrawnWire }, 'wire'>
@@ -120,16 +121,17 @@ const METRICS = {
 // No control in a node takes part in panning: a drag that starts on one moves the
 // diagram, and the library withholds the click that would otherwise follow the drag.
 function NodeBox({ data: { node, href } }: NodeProps<DiagramNode>) {
-  const { scope, selection, send } = useContext(InteractionContext)
+  const { scope, selection, ancestor, send } = useContext(InteractionContext)
   const reveal = useReveal(node)
   // A node that is not a block stands for one of the scope's own ports.
   const item: Selection =
     node.kind === 'block' ? { kind: 'block', path: node.id } : { kind: 'port', path: scope, port: node.title }
   const selected = sameItem(selection, item)
-  const marks = `${node.composite ? ' wb-composite' : ''}${selected ? ' wb-selected' : ''}`
+  const contains = node.composite && node.id === ancestor
+  const mark = selected ? ' wb-selected' : contains ? ' wb-contains-selection' : ''
   return (
     <div
-      className={`wb-node wb-${node.kind}${marks}`}
+      className={`wb-node wb-${node.kind}${node.composite ? ' wb-composite' : ''}${mark}`}
       data-node={node.id}
       data-kind={node.kind}
       style={{ width: node.width, height: node.height }}
@@ -142,6 +144,7 @@ function NodeBox({ data: { node, href } }: NodeProps<DiagramNode>) {
           aria-label={item.kind === 'block' ? `Inspect ${node.title}` : `Inspect port ${item.path}.${item.port}`}
           // A selected item is the current one of its diagram. It is no toggle: pressing it again keeps it.
           aria-current={selected}
+          aria-description={contains ? 'Contains the selection' : undefined}
           onClick={singleClick(() => send({ type: 'select', item }))}
           onFocus={reveal}
         />
@@ -204,6 +207,7 @@ interface OpenLinkProps {
 
 // Entering has its own control, so the rest of the block is free to be selected.
 function OpenLink({ node, href, reveal }: OpenLinkProps) {
+  const { send } = useContext(InteractionContext)
   return (
     <a
       className="wb-open"
@@ -211,7 +215,7 @@ function OpenLink({ node, href, reveal }: OpenLinkProps) {
       draggable={false}
       title={`Open ${node.title}`}
       aria-label={`Open ${node.title}`}
-      onClick={singleClick()}
+      onClick={scopeClick(send, { type: 'enter', path: node.id })}
       onFocus={reveal}
     >
       <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -275,15 +279,13 @@ function WirePath({ data }: EdgeProps<DiagramWire>) {
 const nodeTypes = { node: NodeBox }
 const edgeTypes = { wire: WirePath }
 
-interface DiagramProps {
+interface DiagramProps extends Omit<Interaction, 'scope'> {
   host: ViewHost
   drawing: Drawing
   navigation: Navigation | undefined
-  selection: Selection | null
-  send: Interaction['send']
 }
 
-function Diagram({ host, drawing, navigation, selection, send }: DiagramProps) {
+function Diagram({ host, drawing, navigation, selection, ancestor, send }: DiagramProps) {
   const [flow, setFlow] = useState<ReactFlowInstance<DiagramNode, DiagramWire> | null>(null)
   const [fit, setFit] = useState(() => fitDrawing(drawing, host.container))
   // A remembered view is the reader's choice until it would show an empty canvas, as
@@ -354,7 +356,10 @@ function Diagram({ host, drawing, navigation, selection, send }: DiagramProps) {
   )
   // The selection reaches nodes and wires beside the geometry, not through it, so a
   // new selection leaves every position and the reader's pan and zoom alone.
-  const interaction = useMemo(() => ({ scope: drawing.scope, selection, send }), [drawing.scope, selection, send])
+  const interaction = useMemo(
+    () => ({ scope: drawing.scope, selection, ancestor, send }),
+    [drawing.scope, selection, ancestor, send],
+  )
 
   return (
     <div className="wb-diagram" style={METRICS} data-scope={drawing.scope}>
@@ -436,10 +441,10 @@ export interface DiagramOptions {
 
 export interface DiagramView extends View<Drawing> {
   /**
-   * Mark the item the workspace has selected, or nothing. The item need not be in
-   * the drawing. Geometry, pan and zoom stay as they are.
+   * Mark the selected item or its nearest drawn ancestor if supplied.
+   * Geometry, pan and zoom stay as they are.
    */
-  select(selection: Selection | null): void
+  select(selection: Selection | null, ancestor?: string | null): void
 }
 
 export function mountDiagram(host: ViewHost, { linkTo, send }: DiagramOptions = {}): DiagramView {
@@ -447,6 +452,7 @@ export function mountDiagram(host: ViewHost, { linkTo, send }: DiagramOptions = 
   const navigation = linkTo && { linkTo, viewports: new Map<string, Viewport>() }
   let drawing: Drawing | undefined
   let selection: Selection | null = null
+  let ancestor: string | null = null
   const render = () => {
     if (!drawing) return
     // Each scope initializes React Flow with its own viewport and node geometry.
@@ -457,6 +463,7 @@ export function mountDiagram(host: ViewHost, { linkTo, send }: DiagramOptions = 
         drawing={drawing}
         navigation={navigation}
         selection={selection}
+        ancestor={ancestor}
         send={send}
       />,
     )
@@ -466,8 +473,9 @@ export function mountDiagram(host: ViewHost, { linkTo, send }: DiagramOptions = 
       drawing = next
       render()
     },
-    select: (next) => {
+    select: (next, containing = null) => {
       selection = next
+      ancestor = containing
       render()
     },
     destroy: () => root.unmount(),
