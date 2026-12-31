@@ -1,9 +1,10 @@
 // The inspector view. It draws the facts of the selected item as it is given them
 // and sends what the reader asks for. It reads no structure and decides nothing.
-import { useLayoutEffect, useRef } from 'react'
+import { Fragment, useLayoutEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import './inspector.css'
 import type { Fact, Inspection } from '../core/inspection'
+import type { TraceChain, TracePort } from '../core/trace'
 import { sameItem, type Intent, type Selection } from '../core/workspace'
 import { scopeClick, singleClick } from './activation'
 import type { View, ViewHost } from './host'
@@ -11,6 +12,8 @@ import type { View, ViewHost } from './host'
 export interface InspectorOptions {
   /** Receive what the reader asks for as plain data. */
   send: (intent: Intent) => void
+  /** Ask the host to show an upstream connection without changing the selection. */
+  revealHop?: (id: string) => void
   /**
    * Supply a link builder when the host navigates scopes. A selected composite then
    * offers the same link as its enter control in the diagram, at a size no zoom changes.
@@ -56,13 +59,55 @@ function FactRow({ fact, send }: { fact: Fact; send: InspectorOptions['send'] })
   )
 }
 
+function TracePoint({ point, terminal }: { point: TracePort; terminal: string | undefined }) {
+  const { path, port, rows } = point
+  return (
+    <>
+      <span>{breakable(path + '.' + port)}{terminal && <small>{terminal}</small>}</span>
+      <span className="wb-trace-rows">{rows ? `[${rows[0]}:${rows[1]}]` : 'all'}</span>
+    </>
+  )
+}
+
+function Upstream({ chains, reveal }: { chains: TraceChain[]; reveal: InspectorOptions['revealHop'] }) {
+  return (
+    <section className="wb-trace" aria-label="Upstream trace">
+      <h3>Upstream trace</h3>
+      {chains.map(({ start, hops, terminal }, index) => (
+        <ol key={index}>
+          <li>
+            <div className="wb-trace-point">
+              <TracePoint point={start} terminal={hops.length === 0 ? terminal : undefined} />
+            </div>
+          </li>
+          {hops.map(({ id, source }, i) => (
+            <li key={id}>
+              <button
+                className="wb-trace-point"
+                type="button"
+                data-hop={id}
+                disabled={!reveal}
+                title="Reveal connection in diagram"
+                onClick={singleClick(() => reveal?.(id))}
+              >
+                <span className="wb-inspector-said">Reveal </span>
+                <TracePoint point={source} terminal={i === hops.length - 1 ? terminal : undefined} />
+              </button>
+            </li>
+          ))}
+        </ol>
+      ))}
+    </section>
+  )
+}
+
 interface InspectorProps extends InspectorOptions {
   host: ViewHost
   inspection: Inspection | null
   focusTitle: boolean
 }
 
-function Inspector({ host, inspection, focusTitle, send, linkTo }: InspectorProps) {
+function Inspector({ host, inspection, focusTitle, send, linkTo, revealHop }: InspectorProps) {
   const title = useRef<HTMLHeadingElement>(null)
   const previous = useRef<Selection | null>(null)
   useLayoutEffect(() => {
@@ -132,16 +177,22 @@ function Inspector({ host, inspection, focusTitle, send, linkTo }: InspectorProp
               {inspection.expanded ? 'Collapse' : 'Expand'}
             </button>
           )}
-          {inspection.groups.map((group) => (
-            <section key={group.title} aria-label={group.title}>
-              <h3>{group.title}</h3>
-              <dl>
-                {group.facts.map((fact, index) => (
-                  // The rows of a selected item have a fixed order.
-                  <FactRow key={index} fact={fact} send={send} />
-                ))}
-              </dl>
-            </section>
+          {inspection.groups.map((group, position) => (
+            <Fragment key={group.title}>
+              <section className="wb-facts" aria-label={group.title}>
+                <h3>{group.title}</h3>
+                <dl>
+                  {group.facts.map((fact, index) => (
+                    // The rows of a selected item have a fixed order.
+                    <FactRow key={index} fact={fact} send={send} />
+                  ))}
+                </dl>
+              </section>
+              {/* Keep the trace beside the item's own facts, ahead of a long list of readers. */}
+              {position === 0 && inspection.trace && inspection.trace.length > 0 && (
+                <Upstream chains={inspection.trace} reveal={revealHop} />
+              )}
+            </Fragment>
           ))}
         </>
       ) : (

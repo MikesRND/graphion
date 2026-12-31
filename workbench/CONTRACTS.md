@@ -240,6 +240,39 @@ on blocks and wires are not tab stops in the diagram. The inspector lists
 a block's ports and a port's connections as buttons, which is how the
 keyboard reaches them.
 
+### Backward tracing
+
+Selecting a port traces its full extent. Selecting a wire starts at the
+rows it delivers to its destination and follows that connection alone
+for the first step. Selecting a block or clearing the selection clears
+the trace. The trace is derived from the selection and the snapshot.
+Navigation, expansion and collapse leave it intact.
+
+`trace(structure, selection)` follows incoming connections in the
+description until it reaches a direct output or an external input. It
+never crosses from a producer's output to the producer's inputs. Each
+connection maps the requested destination rows to the corresponding
+source rows. Where an assembly splits the request, each contribution
+gets a separate chain in queried-row order. The range at every step of
+that chain covers just its contribution.
+
+Each `TraceChain` starts with a `start` port and lists its `hops` upstream.
+A hop carries the wire `id`, its `owner` path and its `source` port. The
+source of one hop is the destination of the next. A port carries `path`,
+`port` and `rows`, a half-open pair in that port's coordinates or `null`
+for the whole port. The inspector writes `null` as `all`. The last port
+is the terminal, labelled `Producer` or `External input`. A terminal
+selected directly has no hops. For every port query the terminals and
+the first and last ranges agree with the exported [sources](#sources).
+
+The selection keeps its own mark. The diagram highlights visible wires
+and ports on the trace and leaves unrelated wiring visible. The inspector
+shows each entire chain. Activating a hop shows its wire without selecting
+it. A wire in the current drawing stays in that scope, with no new history
+entry. Otherwise the page enters the owning scope through normal navigation.
+If a name cannot be encoded in an address, the page expands the remaining
+levels inside the nearest addressable ancestor.
+
 ### Inspector
 
 The inspector shows the selected item's records and infers nothing.
@@ -344,7 +377,7 @@ type MountView<Data> = (host: ViewHost) => View<Data>
 ### Drawing
 
 The diagram view draws a `Drawing`. `mountDiagram(host, options)` takes two
-optional functions and returns a view with one more method.
+optional functions and returns a view with selection and reveal methods.
 
 ```ts
 interface DiagramOptions {
@@ -353,7 +386,8 @@ interface DiagramOptions {
 }
 interface DiagramView extends View<Drawing> {
   update(drawing: Drawing, anchor?: string): void
-  select(selection: Selection | null, ancestor?: string | null): void
+  select(selection: Selection | null, ancestor?: string | null, chains?: TraceChain[]): void
+  reveal(id: string): boolean
 }
 ```
 
@@ -367,10 +401,13 @@ interface DiagramView extends View<Drawing> {
 - `update` replaces the drawing. For expansion and collapse the anchor
   is the composite's path. Its button stays at the same screen position
   and zoom, even when part of the new drawing falls outside the view.
-- `select` marks the selected item or, when it is hidden, the supplied
-  ancestor path. With neither it clears the marks. The selection arrives
-  beside the drawing and not in it, so marking an item changes no geometry
-  and leaves the reader's pan and zoom alone.
+- `select` marks the selected item or its supplied ancestor and highlights
+  the visible parts of the supplied [trace](#backward-tracing). This leaves
+  the geometry, pan and zoom alone.
+- `reveal` returns `false` if the wire is absent from the drawing. Otherwise
+  it returns `true` and pans only as needed at the current zoom. It shows
+  the route and label together when they fit, or the upstream end when
+  they do not.
 
 A drawing is one scope after layout, in layout units with the origin at
 the top left.
@@ -423,7 +460,9 @@ Fit again. Reloading keeps the path and starts fitted.
 
 ### Inspection
 
-The inspector view is `mountInspector(host, { send, linkTo })`. It draws an
+The inspector view is `mountInspector(host, { send, linkTo, revealHop })`.
+The optional `revealHop` callback receives a wire id. The page checks
+that it belongs to the current trace before revealing it. The view draws an
 `Inspection` or, for `null`, a hint that nothing is selected. The page
 builds the data with `inspect(structure, selection)`, which answers `null`
 for an item the document does not have. It checks that fact labels,
@@ -435,6 +474,7 @@ values and any notes are strings before the page commits a selection.
 | `title`, `subtitle` | A block's name and class, a port's name and its side of its block, or a wire's two ends |
 | `composite` | The selected block's path when it has children. The page omits the action for the current scope by passing `null`, as for a leaf. |
 | `expanded` | A boolean supplied only when the selected composite can expand or collapse in this drawing |
+| `trace` | The optional list of upstream chains shared with the diagram |
 | `groups` | Titled lists of facts in reading order. Empty groups are omitted |
 
 A fact has a `label` and a `value`. It may carry a quieter `note`, such as

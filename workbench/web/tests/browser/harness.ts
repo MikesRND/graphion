@@ -4,6 +4,7 @@
 // not this page's, and every message between the two crosses as a copy.
 import { projectScope } from '../../src/core/scene'
 import { readStructure, type StructureDocument } from '../../src/core/structure'
+import { trace } from '../../src/core/trace'
 import { EMPTY_WORKSPACE, reduce, visibleAncestor, type Intent, type Selection, type Workspace } from '../../src/core/workspace'
 import type { Drawing } from '../../src/layout/drawing'
 import { elkLayered } from '../../src/layout/elk'
@@ -37,7 +38,8 @@ function send(intent: Intent): void {
 }
 
 function showSelection() {
-  view!.select(structuredClone(workspace.selection), visibleAncestor(model!, workspace))
+  const chains = trace(model!, workspace.selection)
+  view!.select(structuredClone(workspace.selection), visibleAncestor(model!, workspace), structuredClone(chains))
 }
 
 async function build(data: Drawing): Promise<void> {

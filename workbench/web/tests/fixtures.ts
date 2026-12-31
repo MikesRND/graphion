@@ -7,6 +7,7 @@ const DIRECTORY = fileURLToPath(new URL('./fixtures/', import.meta.url))
 
 export const FIXTURES = ['time-domain', 'ddc', 'ber-bpsk', 'ber-qpsk', 'ber-bpsk-viewer', 'ber-qpsk-viewer'] as const
 export type FixtureName = (typeof FIXTURES)[number]
+export const TRACE_FIXTURES = [...FIXTURES, 'standalone', 'crossing'] as const
 
 /** Enough of a structure document for a check to state what it expects, read straight from the JSON. */
 export interface RawStructure {
@@ -26,7 +27,7 @@ export interface RawStructure {
   }
 }
 
-export function loadFixture(name: FixtureName): RawStructure {
+export function loadFixture(name: (typeof TRACE_FIXTURES)[number]): RawStructure {
   const file = `${DIRECTORY}${name}.json`
   if (!existsSync(file)) {
     throw new Error(`${file} is missing. Run \`uv run --locked just workbench-check\` from the repository root.`)

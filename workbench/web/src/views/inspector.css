@@ -177,3 +177,83 @@ button.wb-fact-value:hover {
   font-size: 12px;
   color: #556172;
 }
+
+.wb-trace ol {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+
+.wb-trace ol + ol {
+  border-top: 1px solid #d6dce4;
+  padding-top: 6px;
+}
+
+.wb-trace-point {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  border: 0;
+  border-radius: 4px;
+  padding: 6px 4px 6px 20px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+button.wb-trace-point {
+  color: #00685e;
+  cursor: pointer;
+}
+
+button.wb-trace-point:hover,
+button.wb-trace-point:focus-visible {
+  background: #e0f5ef;
+}
+
+.wb-trace-point::before {
+  content: '';
+  position: absolute;
+  top: 12px;
+  left: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #00776b;
+}
+
+.wb-trace li:first-child .wb-trace-point::before {
+  background: #0b63ce;
+}
+
+.wb-trace li:not(:last-child) .wb-trace-point::after {
+  content: '';
+  position: absolute;
+  top: 19px;
+  bottom: -12px;
+  left: 7px;
+  border-left: 1px solid #00776b;
+}
+
+.wb-trace-rows {
+  flex: 0 1 auto;
+  min-width: 3ch;
+  padding: 0 5px;
+  border-radius: 4px;
+  color: #34465c;
+  background: #edf1f6;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-trace-point small {
+  display: block;
+  font-size: 12px;
+  color: #556172;
+}
