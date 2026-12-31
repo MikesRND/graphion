@@ -13,6 +13,8 @@ export interface SceneBlock {
   definition: string
   /** True when the block has children of its own. */
   composite: boolean
+  /** Present only while the composite is expanded in this scene. */
+  contents?: Scene
   /** In and Out names, each in declaration order. */
   inputs: string[]
   outputs: string[]
@@ -59,7 +61,7 @@ export function blockName(path: string): string {
  * Nothing is inferred. Every wire is one recorded connection, and a connection that
  * names a block outside the scope is refused instead of being dropped.
  */
-export function projectScope(document: StructureDocument, scope: string = ROOT): Scene {
+export function projectScope(document: StructureDocument, scope: string = ROOT, expanded: readonly string[] = []): Scene {
   const records = new Map(document.description.blocks.map((record) => [record.path, record]))
   const find = (path: string) => {
     const record = records.get(path)
@@ -71,46 +73,50 @@ export function projectScope(document: StructureDocument, scope: string = ROOT):
       .declarations.filter((declaration) => declaration.kind === kind)
       .map((declaration) => declaration.name)
 
-  const root = find(scope)
-  // A standalone leaf has no interior. Its ports belong on the block itself.
-  const standalone = scope === ROOT && root.children.length === 0
-  const blocks = (standalone ? [scope] : root.children).map((path): SceneBlock => {
-    const record = find(path)
-    return {
-      path,
-      name: blockName(path),
-      definition: record.definition.qualname,
-      composite: record.children.length > 0,
-      inputs: ports(path, 'In'),
-      outputs: ports(path, 'Out'),
-    }
-  })
-  const scene: Scene = {
-    scope,
-    blocks,
-    inputs: standalone ? [] : ports(scope, 'In'),
-    outputs: standalone ? [] : ports(scope, 'Out'),
-    wires: [],
-  }
-
-  // Seen from inside, the scope's own inputs supply signals and its outputs receive them.
-  const supplies = new Map<string, string[]>([[scope, scene.inputs]])
-  const receives = new Map<string, string[]>([[scope, scene.outputs]])
-  for (const block of blocks) {
-    supplies.set(block.path, block.outputs)
-    receives.set(block.path, block.inputs)
-  }
-  document.description.connections.forEach((connection, index) => {
-    if (connection.owner !== scope) return
-    const { source, destination } = connection
-    for (const [end, known] of [[source, supplies] as const, [destination, receives] as const]) {
-      if (!known.get(end.path)?.includes(end.port)) {
-        throw new StructureError(
-          `Connection ${index} of ${scope} uses ${end.path}.${end.port}, which this scope does not show.`,
-        )
+  function project(scope: string): Scene {
+    const root = find(scope)
+    // A standalone leaf has no interior. Its ports belong on the block itself.
+    const standalone = scope === ROOT && root.children.length === 0
+    const blocks = (standalone ? [scope] : root.children).map((path): SceneBlock => {
+      const record = find(path)
+      return {
+        path,
+        name: blockName(path),
+        definition: record.definition.qualname,
+        composite: record.children.length > 0,
+        ...(record.children.length && expanded.includes(path) ? { contents: project(path) } : {}),
+        inputs: ports(path, 'In'),
+        outputs: ports(path, 'Out'),
       }
+    })
+    const scene: Scene = {
+      scope,
+      blocks,
+      inputs: standalone ? [] : ports(scope, 'In'),
+      outputs: standalone ? [] : ports(scope, 'Out'),
+      wires: [],
     }
-    scene.wires.push({ id: wireId(index), source, destination })
-  })
-  return scene
+
+    // Seen from inside, the scope's own inputs supply signals and its outputs receive them.
+    const supplies = new Map<string, string[]>([[scope, scene.inputs]])
+    const receives = new Map<string, string[]>([[scope, scene.outputs]])
+    for (const block of blocks) {
+      supplies.set(block.path, block.outputs)
+      receives.set(block.path, block.inputs)
+    }
+    document.description.connections.forEach((connection, index) => {
+      if (connection.owner !== scope) return
+      const { source, destination } = connection
+      for (const [end, known] of [[source, supplies] as const, [destination, receives] as const]) {
+        if (!known.get(end.path)?.includes(end.port)) {
+          throw new StructureError(
+            `Connection ${index} of ${scope} uses ${end.path}.${end.port}, which this scope does not show.`,
+          )
+        }
+      }
+      scene.wires.push({ id: wireId(index), source, destination })
+    })
+    return scene
+  }
+  return project(scope)
 }

@@ -116,6 +116,22 @@ function Inspector({ host, inspection, focusTitle, send, linkTo }: InspectorProp
               </svg>
             </a>
           )}
+          {inspection.composite && inspection.expanded !== undefined && (
+            <button
+              type="button"
+              className="wb-inspector-toggle"
+              aria-expanded={inspection.expanded}
+              aria-label={`${inspection.expanded ? 'Collapse' : 'Expand'} ${inspection.title}`}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && event.repeat) event.preventDefault()
+              }}
+              onClick={singleClick(() =>
+                send({ type: inspection.expanded ? 'collapse' : 'expand', path: inspection.composite! }),
+              )}
+            >
+              {inspection.expanded ? 'Collapse' : 'Expand'}
+            </button>
+          )}
           {inspection.groups.map((group) => (
             <section key={group.title} aria-label={group.title}>
               <h3>{group.title}</h3>

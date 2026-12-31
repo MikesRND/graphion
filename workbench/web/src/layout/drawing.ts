@@ -1,6 +1,8 @@
 // The plain data that crosses from the core to a diagram view: a sized graph going
 // into layout and a drawing coming out. Neither holds a structure record or a function.
 
+import { drawnBlock } from '../core/workspace'
+
 export interface Point {
   x: number
   y: number
@@ -50,11 +52,17 @@ export interface GraphWire {
 /** A scene with every size decided and no position yet. */
 export interface LayoutGraph {
   scope: string
-  nodes: GraphNode[]
+  nodes: SizedNode[]
   wires: GraphWire[]
 }
 
+export interface SizedNode extends GraphNode {
+  /** The inner graph and clearance for the names of this block's own ports. */
+  contents?: LayoutGraph & { padding: { left: number; right: number } }
+}
+
 export interface DrawnNode extends GraphNode {
+  expanded?: boolean
   x: number
   y: number
 }
@@ -93,17 +101,23 @@ export type LayoutEngine = (graph: LayoutGraph) => Promise<Drawing>
  * Cache drawings for one snapshot. Only the latest request may return a drawing
  * or report an error, even when it goes back to a scope that is already cached.
  */
-export function scopeDrawings(layout: (scope: string) => Promise<Drawing>) {
+export function scopeDrawings(
+  layout: (scope: string, expanded: readonly string[]) => Promise<Drawing>,
+  capacity = 16,
+) {
   const drawings = new Map<string, Drawing>()
   let request = 0
-  return async (scope: string): Promise<Drawing | undefined> => {
+  return async (scope: string, expanded: readonly string[] = []): Promise<Drawing | undefined> => {
     const ticket = ++request
-    const cached = drawings.get(scope)
-    if (cached) return cached
-
+    const visible = expanded.filter((path) => drawnBlock(scope, expanded, path)).sort()
+    const key = JSON.stringify([scope, visible])
+    const cached = drawings.get(key)
     try {
-      const drawing = await layout(scope)
-      drawings.set(scope, drawing)
+      // Even a cache hit can be superseded in the same turn.
+      const drawing = await (cached ?? layout(scope, visible))
+      drawings.delete(key)
+      drawings.set(key, drawing)
+      if (drawings.size > capacity) drawings.delete(drawings.keys().next().value!)
       if (ticket === request) return drawing
     } catch (error) {
       if (ticket === request) throw error

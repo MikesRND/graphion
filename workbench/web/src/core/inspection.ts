@@ -26,6 +26,8 @@ export interface Inspection {
   subtitle: string
   /** The selected block's own path when it has children and so can be opened. */
   composite: string | null
+  /** Present when this composite can be toggled in the diagram. */
+  expanded?: boolean
   /** Only groups that have facts, in reading order. */
   groups: FactGroup[]
 }

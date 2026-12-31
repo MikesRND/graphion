@@ -121,35 +121,39 @@ names and link to every ancestor. The current breadcrumb is a button that
 selects the scope's block without changing the address or browser history.
 It works even for a root with no ports or wires.
 
-A composite block has a double outline. A chevron beside its name links
-to its scope. Leaves and boundary ports have no links. A block whose name
-is not well-formed Unicode cannot be written into an address. It is drawn
-without a link and its scope cannot be opened. Following a link or using
-browser history changes the diagram without fetching another document. A
-late layout cannot replace a more recent choice of scope.
+A double outline marks a composite. The button before the name expands
+or collapses it in place. The link after the name enters its scope. The
+name itself [selects the block](#workspace-and-inspection). Leaves and
+boundary ports have neither control. A composite whose path is not
+well-formed Unicode has no link but can still expand. The appearance and
+placement of both controls may change.
 
-A click, a tap or Enter on a focused link follows it. No navigation needs
-hover, a double click, a secondary button or a keyboard. The link is the
-chevron and a 24 px square around it at the diagram's own scale. The rest
-of the block [selects it](#workspace-and-inspection). The look and place
-of the control may change and are not part of this contract. The link
-ignores the second click of a double click, so a double click or a double
-tap opens one level. A drag or a pinch that starts on a link pans or zooms
-the diagram and opens nothing. Keyboard focus on a link pans its block
+A click, a tap or Enter activates either control. Space also activates
+the button. No action needs hover, a double click, a secondary button or
+a keyboard. A double click or double tap acts once. A drag or pinch that
+starts on either control pans or zooms the diagram and opens nothing.
+Keyboard focus on a control pans its block
 into view when any of it is hidden. The focus margin shrinks to show the
 whole block when space is tight. When the block cannot fit, the diagram
 shows the focused control. For the body this means its top left corner
-and name. For the enter link it means the chevron.
+and name.
 
 Each scope shows its direct children and the connections it owns. Its own
 inputs supply signals on the left and its outputs receive signals on the
-right. Only the current scope's wiring appears, including channel labels
-on the connections to its boundary.
+right. Expanding a composite adds its children and wiring inside its
+outline. Wires on both sides meet at the same boundary ports. This works
+at any depth. Collapsing hides the interior and leaves the external
+connections in place.
+
+Navigation and expansion use the same document. The page caches up to
+16 drawings by scope and the set of expanded paths visible in that scope,
+evicting the least recently used. Only the latest layout request may
+show a drawing or report an error, even when served from the cache.
 
 ## Workspace and inspection
 
 **Provisional.** The workspace is what the reader has chosen to look at.
-It holds the scope and the selection for one snapshot.
+It holds the scope, selection and expanded block paths for one snapshot.
 
 ```ts
 type Selection =
@@ -159,12 +163,15 @@ type Selection =
 interface Workspace {
   scope: string
   selection: Selection | null
+  expanded: readonly string[]
 }
 type Intent =
   | { type: 'select'; item: Selection }
   | { type: 'clear' }
   | { type: 'enter'; path: string }
   | { type: 'up'; path: string }
+  | { type: 'expand'; path: string }
+  | { type: 'collapse'; path: string }
 ```
 
 - **A selection names an item of the document.** A block goes by its
@@ -187,18 +194,23 @@ type Intent =
   any reachable composite with an address. `up` accepts only an ancestor
   of the current scope, including a jump of several levels. A rejected
   intent leaves the workspace unchanged.
+- **Expansion belongs to the snapshot.** `expand` and `collapse` accept
+  only a drawn composite. Each path occurs at most once. Closing a parent
+  remembers its descendants' choices. Entering a different scope uses the
+  same set. Expansion leaves the selection, scope and history unchanged.
+  Reload starts with all composites collapsed.
 
 | Action | Result |
 | --- | --- |
 | Activate the current breadcrumb | Selects the scope's block |
-| Click or tap a block away from its ports and its enter control | Selects the block |
+| Click or tap the body of a closed block or the header of an expanded one, away from its controls and ports | Selects the block |
 | Click or tap a port's name or dot | Selects the port |
 | Click or tap one of the scope's own ports at the edge of the diagram | Selects that port of the scope's block |
 | Click or tap a wire or its label | Selects the connection |
 | Click or tap the empty canvas, press Escape, or use the inspector's clear button | Clears the selection |
 
 A drag on the diagram pans wherever it starts and selects nothing. For
-selection and navigation, only the first click acts when the browser
+selection, navigation and expansion, only the first click acts when the browser
 counts a double or triple click, even if the next click lands in another
 view or on a new row. This includes a breadcrumb trail that scrolls
 between taps. Zoom buttons still accept repeated presses.
@@ -219,7 +231,10 @@ the diagram has no selection mark. The inspector keeps the selected item
 in all three cases.
 
 Each block and each of the scope's own ports is a tab stop that selects on
-Enter or Space. A composite's body comes before its enter control.
+Enter or Space. Tab reaches the composite's body, its expand or collapse
+button and then its enter link. The button reports its expanded state.
+Blocks with the same name in different branches use their paths in
+accessible names.
 Keyboard focus pans a hidden block into view as it does for a link. Ports
 on blocks and wires are not tab stops in the diagram. The inspector lists
 a block's ports and a port's connections as buttons, which is how the
@@ -245,7 +260,8 @@ A fact that names another item selects it from anywhere in its row. The
 button's accessible name includes the label and the value, so inputs with
 the same dtype and shape can be distinguished. A selected composite has
 an Open link with the same address as its enter control unless that
-composite is the current scope. The link keeps its size at any zoom.
+composite is the current scope. If the composite is drawn, the inspector
+also offers Expand or Collapse. Both controls keep their size at any zoom.
 
 Each selection is announced to assistive technology. The inspector starts
 a new item at the top. If the inspector has focus when a new selection
@@ -263,10 +279,11 @@ While an error replaces the workspace, selection and clearing are
 unavailable, including Escape. The current breadcrumb stays focusable
 and is marked unavailable. Below the root, Shift+Tab reaches the nearest
 ancestor link. Opening a working scope restores inspection with the previous
-selection. If reading an item failed, Tab reaches **Back to diagram**.
+selection. If reading an item or laying out an expansion failed, Tab
+reaches **Back to diagram**.
 It restores the existing diagram and selection and focuses the current
 breadcrumb without reloading or changing history. This also works at the
-root. A failure to load the model or draw a scope has no such action.
+root. A failure to load the model or enter a scope has no such action.
 
 Values use the model's own notation.
 
@@ -335,6 +352,7 @@ interface DiagramOptions {
   send?: (intent: Intent) => void
 }
 interface DiagramView extends View<Drawing> {
+  update(drawing: Drawing, anchor?: string): void
   select(selection: Selection | null, ancestor?: string | null): void
 }
 ```
@@ -345,7 +363,10 @@ interface DiagramView extends View<Drawing> {
 - `send` receives the reader's [intents](#workspace-and-inspection).
   With both options, a normal press on a composite link requests `enter`.
   Modified clicks follow the browser's link behaviour. Without `send`,
-  links still work and selection is unavailable.
+  links still work and the diagram omits selection and expansion controls.
+- `update` replaces the drawing. For expansion and collapse the anchor
+  is the composite's path. Its button stays at the same screen position
+  and zoom, even when part of the new drawing falls outside the view.
 - `select` marks the selected item or, when it is hidden, the supplied
   ancestor path. With neither it clears the marks. The selection arrives
   beside the drawing and not in it, so marking an item changes no geometry
@@ -358,8 +379,8 @@ the top left.
 | --- | --- |
 | `scope` | Path of the block whose inside is drawn |
 | `width`, `height` | Extent of the drawing |
-| `nodes` | The scope's own inputs, its direct children in registration order, then its own outputs |
-| `wires` | The connections the scope owns, in recording order |
+| `nodes` | The scope's own inputs, its children in registration order, then its own outputs. Each expanded block is followed by its children recursively. |
+| `wires` | Connections of expanded composites and the current scope, in recording order within each owner |
 
 When the root has no children, the drawing contains just the root block.
 Its title is the path `root` and its subtitle is the class name. Its ports
@@ -370,7 +391,8 @@ A node has an `id`, a `kind` of `block`, `input` or `output`, a `title`, a
 `id` is its [path](../docs/reference/introspection.md#root-record). Each port
 has a `name`, a `side` of `in` or `out` and the point where wires attach,
 relative to the node. Ports are listed inputs first, each side in declaration
-order.
+order. An expanded node has `expanded: true`. All node positions, routes,
+junctions and labels use the drawing's coordinates, even inside a composite.
 
 A wire has an `id`, a `source` and a `destination` that each name a node and a
 port, the `points` of its route from port to port, the `junctions` where it
@@ -391,7 +413,8 @@ remove a wire.
 Fit shows the full drawing, including routes and labels, clear of the
 controls. It can shrink below 10% when necessary and never enlarges the
 drawing beyond 100%. Each scope starts fitted. Resizing keeps it fitted
-until the reader pans or zooms. Fit resumes that behaviour for this scope.
+until the reader pans, zooms, expands or collapses a block. Fit resumes
+that behaviour for this scope.
 With navigation enabled the view remembers each scope's manual pan and zoom
 until the view is destroyed. Returning to a fitted scope fits it to the
 current container size. On resize or return to a scope, a manual view
@@ -410,7 +433,8 @@ values and any notes are strings before the page commits a selection.
 | --- | --- |
 | `selection` | The item the facts describe |
 | `title`, `subtitle` | A block's name and class, a port's name and its side of its block, or a wire's two ends |
-| `composite` | The selected block's path when it has children, otherwise `null` |
+| `composite` | The selected block's path when it has children. The page omits the action for the current scope by passing `null`, as for a leaf. |
+| `expanded` | A boolean supplied only when the selected composite can expand or collapse in this drawing |
 | `groups` | Titled lists of facts in reading order. Empty groups are omitted |
 
 A fact has a `label` and a `value`. It may carry a quieter `note`, such as

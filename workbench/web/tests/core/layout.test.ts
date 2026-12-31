@@ -222,7 +222,7 @@ describe('scopeDrawings', () => {
     finish(dut)
     expect(await firstVisit).toBeUndefined()
     expect(await request('root/dut')).toBe(dut)
-    expect(draw.mock.calls).toEqual([['root'], ['root/dut']])
+    expect(draw.mock.calls).toEqual([['root', []], ['root/dut', []]])
   })
 
   test('only an error for the current scope reaches the page', async () => {
@@ -296,5 +296,93 @@ describe('viewport', () => {
     expect(panToShow(node, { x: 0, y: -200, zoom: 2 }, tight, 8)).toEqual(centred)
     expect(panToShow(node, { x: -300, y: -99.75, zoom: 2 }, tight, 8)).toEqual(centred)
     expect(panToShow(node, centred, tight, 8)).toBeNull()
+  })
+})
+
+describe('inline layout', () => {
+  const model = readStructure(loadFixture('ddc'))
+  const dut = 'root/dut'
+  const branch = dut + '/ddc1'
+  const draw = (expanded: readonly string[]) => layout(sizeScene(projectScope(model, 'root', expanded), measure))
+
+  test.each([[dut], [dut, branch], [dut, branch, dut + '/ddc0', dut + '/ddc2']].map((expanded) => ({ expanded })))(
+    'every route meets both named ports with $expanded visible',
+    async ({ expanded }) => {
+      const drawing = await draw(expanded)
+      const byId = new Map(drawing.nodes.map((node) => [node.id, node]))
+      expect(drawing.nodes.filter((node) => node.expanded).map((node) => node.id).sort()).toEqual([...expanded].sort())
+      const owners = ['root', ...expanded]
+      expect(drawing.wires).toHaveLength(model.description.connections.filter((w) => owners.includes(w.owner)).length)
+      for (const node of drawing.nodes) {
+        const parent = byId.get(node.id.slice(0, node.id.lastIndexOf('/')))
+        if (!parent) continue
+        expect(node.x).toBeGreaterThan(parent.x)
+        expect(node.y).toBeGreaterThanOrEqual(parent.y + BLOCK.header)
+        expect(node.x + node.width).toBeLessThan(parent.x + parent.width)
+        expect(node.y + node.height).toBeLessThan(parent.y + parent.height)
+      }
+      for (const wire of drawing.wires) {
+        for (const [end, point] of [[wire.source, wire.points[0]!], [wire.destination, wire.points.at(-1)!]] as const) {
+          const node = byId.get(end.node)!
+          const port = node.ports.find((p) => p.name === end.port)!
+          expect(point.x, wire.id).toBeCloseTo(node.x + port.x)
+          expect(point.y, wire.id).toBeCloseTo(node.y + port.y)
+          expect(port.x).toBeCloseTo(port.side === 'in' ? 0 : node.width)
+        }
+      }
+    },
+  )
+
+  test('an expanded block reserves its heading above both columns of port names', async () => {
+    const scene = projectScope(model, 'root', [dut])
+    const frame = scene.blocks.find((block) => block.path === dut)!
+    // Unconnected ports are spread across the full height of a small container.
+    scene.wires = []
+    frame.contents!.wires = []
+    frame.contents!.blocks = frame.contents!.blocks.slice(0, 1)
+    frame.name = 'LongCompositeName'.repeat(5)
+    for (let i = 0; i < 5; i++) {
+      frame.inputs.push('input' + i)
+      frame.outputs.push('output' + i)
+    }
+    frame.contents!.inputs = frame.inputs
+    frame.contents!.outputs = frame.outputs
+    const graph = sizeScene(scene, measure)
+    const drawing = await layout(graph)
+    const node = drawing.nodes.find((block) => block.id === dut)!
+    expect(node.width).toBeGreaterThanOrEqual(graph.nodes.find((block) => block.id === dut)!.width)
+    for (const side of ['in', 'out']) {
+      let previous = BLOCK.header + BLOCK.inset
+      for (const port of node.ports.filter((p) => p.side === side)) {
+        expect(port.y - previous).toBeGreaterThanOrEqual(BLOCK.row - 0.01)
+        previous = port.y
+      }
+    }
+  })
+
+  test('a cached collapse supersedes a pending expansion or another hit in the same scope', async () => {
+    const request = scopeDrawings((_scope, expanded) => draw(expanded))
+    const closed = await request('root')
+    const pending = request('root', [dut])
+    expect(await request('root')).toBe(closed)
+    expect(await pending).toBeUndefined()
+    const hit = request('root', [dut])
+    expect(await request('root')).toBe(closed)
+    expect(await hit).toBeUndefined()
+  })
+
+  test('cache keys ignore hidden descendants and toggle order, and hits refresh recency', async () => {
+    const compute = vi.fn((_scope: string, expanded: readonly string[]) => draw(expanded))
+    const request = scopeDrawings(compute, 2)
+    const closed = await request('root')
+    expect(await request('root', [branch])).toBe(closed)
+    const open = await request('root', [dut, branch])
+    expect(open).not.toBe(closed)
+    expect(await request('root', [branch, dut])).toBe(open)
+    await request('root')
+    await request('root', [dut])
+    expect(await request('root')).toBe(closed)
+    expect(await request('root', [dut, branch])).not.toBe(open)
+    expect(compute).toHaveBeenCalledTimes(4)
   })
 })

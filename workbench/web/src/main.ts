@@ -5,7 +5,7 @@ import { inspect, type Inspection } from './core/inspection'
 import { scopeHref, scopeLink, scopePath, scopeTrail } from './core/navigation'
 import { blockName, projectScope, ROOT } from './core/scene'
 import { readStructure, StructureError } from './core/structure'
-import { EMPTY_WORKSPACE, reduce, visibleAncestor, type Intent } from './core/workspace'
+import { drawnBlock, EMPTY_WORKSPACE, reduce, visibleAncestor, type Intent, type Workspace } from './core/workspace'
 import { scopeDrawings, type Drawing } from './layout/drawing'
 import { elkLayered } from './layout/elk'
 import { sizeScene } from './layout/metrics'
@@ -85,10 +85,25 @@ async function open(): Promise<void> {
 
   // Views ask and the reducer answers. Nothing else writes the workspace.
   let workspace = EMPTY_WORKSPACE
+  let drawnScope: string | undefined
+  // Combine successive disclosures while layout runs. The last good drawing
+  // and its workspace stay usable even if the new contents cannot be drawn.
+  let pendingExpansion: Workspace | undefined
   let facts: Inspection | null = null
+  function restoreDiagram() {
+    status.hidden = true
+    views.hidden = false
+    const current = crumbs.querySelector('button')!
+    current.removeAttribute('aria-disabled')
+    current.focus()
+  }
   function send(intent: Intent) {
-    const next = reduce(structure, workspace, intent)
-    if (next === workspace) return
+    const toggle = intent.type === 'expand' || intent.type === 'collapse'
+    // A button in the outgoing scope cannot anchor a new one.
+    if (toggle && drawnScope !== workspace.scope) return
+    const base = toggle && pendingExpansion ? pendingExpansion : workspace
+    const next = reduce(structure, base, intent)
+    if (next === base) return
     if (next.scope !== workspace.scope) {
       // Only a new navigation adds history. Back, Forward and pasted links
       // already have an entry and go through readAddress below.
@@ -99,6 +114,11 @@ async function open(): Promise<void> {
     }
     // Selection and Clear are unavailable while an error replaces the views.
     if (views.hidden) return
+    if (toggle) {
+      pendingExpansion = next
+      void drawScope(intent.path).catch(report)
+      return
+    }
     try {
       // Read the facts before anything changes, so that a record nobody can read
       // leaves the workspace and every view as they were.
@@ -107,13 +127,7 @@ async function open(): Promise<void> {
       const reason = error instanceof Error ? error.message : String(error)
       // An unreadable item leaves a working drawing and the last good facts.
       // At the root there is no ancestor link to get back to them.
-      report(new StructureError(`The description's record of the selected item cannot be read. ${reason}`), () => {
-        status.hidden = true
-        views.hidden = false
-        const current = crumbs.querySelector('button')!
-        current.removeAttribute('aria-disabled')
-        current.focus()
-      })
+      report(new StructureError(`The description's record of the selected item cannot be read. ${reason}`), restoreDiagram)
       return
     }
     // Clearing hides the inspector on narrow screens. Move focus before its
@@ -122,6 +136,7 @@ async function open(): Promise<void> {
       crumbs.querySelector('button')?.focus()
     }
     workspace = next
+    if (pendingExpansion) pendingExpansion = reduce(structure, pendingExpansion, intent)
     showSelection()
   }
   const diagram = mountDiagram(host, { linkTo: scopeLink, send })
@@ -130,8 +145,12 @@ async function open(): Promise<void> {
   // beside the drawing, and navigation leaves it alone.
   function showSelection() {
     diagram.select(workspace.selection, visibleAncestor(structure, workspace))
-    // A composite that is already on screen has no further way in.
-    inspector.update(facts && facts.composite === workspace.scope ? { ...facts, composite: null } : facts)
+    const { scope, expanded } = workspace
+    const path = facts?.composite
+    if (facts && path === scope) inspector.update({ ...facts, composite: null })
+    else if (facts && path && drawnBlock(scope, expanded, path))
+      inspector.update({ ...facts, expanded: expanded.includes(path) })
+    else inspector.update(facts)
     panel.container.classList.toggle('empty', !facts)
   }
   showSelection()
@@ -141,7 +160,9 @@ async function open(): Promise<void> {
 
   const measure = textMeasure(host)
   const layout = elkLayered()
-  const requestDrawing = scopeDrawings((scope) => layout(sizeScene(projectScope(structure, scope), measure)))
+  const requestDrawing = scopeDrawings((scope, expanded) =>
+    layout(sizeScene(projectScope(structure, scope, expanded), measure)),
+  )
 
   function readAddress() {
     const path = scopePath(window.location.hash)
@@ -155,22 +176,33 @@ async function open(): Promise<void> {
     return drawScope()
   }
 
-  async function drawScope() {
+  async function drawScope(anchor?: string) {
+    if (!anchor) pendingExpansion = undefined
     const trail = scopeTrail(workspace.scope)
     document.title = `${trail.map(blockName).join(' / ')} · ${definition} · Graphion Workbench`
     let drawing: Drawing | undefined
     try {
-      drawing = await requestDrawing(workspace.scope)
+      drawing = await requestDrawing(workspace.scope, (pendingExpansion ?? workspace).expanded)
     } catch (error) {
+      pendingExpansion = undefined
+      if (anchor) {
+        report(error, restoreDiagram)
+        return
+      }
       breadcrumbs(trail, send)
       report(error)
       return
     }
     if (!drawing) return
+    drawnScope = drawing.scope
     status.hidden = true
     views.hidden = false
-    breadcrumbs(trail, send)
-    diagram.update(drawing)
+    if (!anchor) breadcrumbs(trail, send)
+    if (pendingExpansion) {
+      workspace = pendingExpansion
+      pendingExpansion = undefined
+    }
+    diagram.update(drawing, anchor)
     showSelection()
   }
 
