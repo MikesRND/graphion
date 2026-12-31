@@ -78,26 +78,82 @@ nav [aria-current] {
   line-height: 20px;
 }
 
+nav button {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
 nav a {
   color: #245f92;
   text-decoration: none;
   outline-offset: -2px;
 }
 
-nav a:hover,
-nav a:focus-visible {
+nav button[aria-disabled='true'] {
+  color: #556172;
+  cursor: default;
+}
+
+nav :is(a, button:not([aria-disabled])):hover,
+nav :is(a, button:not([aria-disabled])):focus-visible {
   background: #eaf2fa;
   text-decoration: underline;
 }
 
 nav [aria-current] {
   font-weight: 600;
-  outline: none;
+}
+
+nav button:focus-visible {
+  outline: 2px solid #245f92;
+  outline-offset: -2px;
+}
+
+#workspace:not([hidden]) {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
 }
 
 #diagram {
   flex: 1;
-  min-height: 0;
+  min-width: 0;
+}
+
+/* The inspector keeps its place whether or not anything is selected, so selecting
+   never resizes the diagram under the pointer. */
+#inspector {
+  flex: none;
+  width: 320px;
+  overflow-y: auto;
+  border-left: 1px solid #d6dce4;
+  background: #fff;
+}
+
+/* A narrow window has no room for a column. The inspector takes the foot of the
+   window while something is selected, and the diagram keeps what is left. */
+@media (max-width: 720px) {
+  #workspace:not([hidden]) {
+    flex-direction: column;
+  }
+
+  #diagram {
+    min-height: 0;
+  }
+
+  #inspector {
+    width: auto;
+    max-height: 45%;
+    border-left: 0;
+    border-top: 1px solid #d6dce4;
+  }
+
+  #inspector.empty {
+    display: none;
+  }
 }
 
 #status {

@@ -1,6 +1,6 @@
 // Where a drawing sits in its container. The diagram view asks these questions of a
 // remembered pan and zoom, and they need no browser to answer.
-import type { Drawing, DrawnNode } from './drawing'
+import type { Drawing } from './drawing'
 
 /** A pan and zoom: the container position of the drawing's origin, and its scale. */
 export interface Viewport {
@@ -9,7 +9,7 @@ export interface Viewport {
   zoom: number
 }
 
-/** A rectangle of a container, in the container's own pixels. */
+/** A rectangle in drawing units for a target, or in pixels for its container. */
 export interface Area {
   x: number
   y: number
@@ -37,7 +37,7 @@ export function showsNode(drawing: Drawing, viewport: Viewport, area: Area): boo
  * Leave room for the focus ring on both sides where possible. A node that cannot
  * fit keeps its top left corner in view, because its name is there.
  */
-export function panToShow(node: DrawnNode, viewport: Viewport, area: Area, margin: number): Viewport | null {
+export function panToShow(node: Area, viewport: Viewport, area: Area, margin: number): Viewport | null {
   const shift = (start: number, size: number, offset: number, low: number, extent: number) => {
     const from = start * viewport.zoom + offset
     const length = size * viewport.zoom

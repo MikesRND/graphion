@@ -128,7 +128,7 @@ export class StructureError extends Error {
   override name = 'StructureError'
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
 // Workbench exports after setup, when even symbolic channel ranges have resolved.
@@ -149,6 +149,21 @@ function validChannels(channels: unknown): boolean {
     isRow(channels.start) &&
     isRow(channels.stop) &&
     channels.start.value < channels.stop.value
+  )
+}
+
+function validContext(context: unknown): boolean {
+  if (context === null) return true
+  if (!isRecord(context)) return false
+  const { rate, rate_exact: exact, n, channels, dtype, xp } = context
+  return (
+    typeof rate === 'number' &&
+    (exact === null ||
+      (isRecord(exact) && typeof exact.numerator === 'number' && typeof exact.denominator === 'number')) &&
+    typeof n === 'number' &&
+    typeof channels === 'number' &&
+    typeof dtype === 'string' &&
+    typeof xp === 'string'
   )
 }
 
@@ -179,18 +194,36 @@ export function readStructure(value: unknown): StructureDocument {
       throw new StructureError(`The document has no ${name} with an origin and ports.`)
     }
   }
-  // Check what a diagram reads, so a damaged record is refused here with its place
-  // instead of failing somewhere inside the projection.
+  // Check what a diagram and an inspector index into, so a damaged record is refused
+  // here with its place instead of failing somewhere inside a projection or a click.
   ;(description.blocks as unknown[]).forEach((block, index) => {
     const whole =
       isRecord(block) &&
       typeof block.path === 'string' &&
       isRecord(block.definition) &&
+      typeof block.definition.module === 'string' &&
       typeof block.definition.qualname === 'string' &&
+      isRecord(block.parameters) &&
+      validContext(block.context) &&
       Array.isArray(block.children) &&
       Array.isArray(block.declarations) &&
-      block.declarations.every((declaration) => isRecord(declaration) && typeof declaration.name === 'string')
+      block.declarations.every(
+        (declaration) =>
+          isRecord(declaration) &&
+          typeof declaration.name === 'string' &&
+          typeof declaration.kind === 'string' &&
+          isRecord(declaration.value_type),
+      )
     if (!whole) throw new StructureError(`Block record ${index} of the description is incomplete.`)
+  })
+  ;(description.unresolved as unknown[]).forEach((record, index) => {
+    const whole =
+      isRecord(record) &&
+      typeof record.path === 'string' &&
+      (record.declaration === null || typeof record.declaration === 'string') &&
+      typeof record.fact === 'string' &&
+      typeof record.reason === 'string'
+    if (!whole) throw new StructureError(`Unresolved record ${index} of the description is incomplete.`)
   })
   ;(description.connections as unknown[]).forEach((connection, index) => {
     const incomplete = `Connection record ${index} of the description is incomplete.`
@@ -207,7 +240,8 @@ export function readStructure(value: unknown): StructureDocument {
       }
     }
   })
-  // Cast to StructureDocument: the checks above cover every field the diagram reads.
-  // The remaining fields are trusted to follow schema 3, which the Python tests pin.
+  // Cast to StructureDocument: the checks above cover every record the diagram and the
+  // inspector index into. The fields inside them are trusted to follow schema 3, which
+  // the Python tests pin.
   return value as unknown as StructureDocument
 }

@@ -50,5 +50,12 @@ test('the page refuses a description schema it does not know and says so', async
 test('the page reports a structure document it cannot fetch', async ({ page }) => {
   await page.route('**/structure.json', (route) => route.fulfill({ status: 404, body: '' }))
   await page.goto(WORKBENCH)
-  await expect(page.getByRole('alert')).toContainText('answered 404')
+  const alert = page.getByRole('alert')
+  await expect(alert).toContainText('answered 404')
+  // The message stands in the middle of the page, where the diagram would have been.
+  const { x, y, width, height } = (await alert.boundingBox())!
+  const window = page.viewportSize()!
+  expect(Math.abs(x + width / 2 - window.width / 2)).toBeLessThan(2)
+  expect(Math.abs(y + height / 2 - window.height / 2)).toBeLessThan(40)
+  await expect(alert).toHaveCSS('text-align', 'center')
 })

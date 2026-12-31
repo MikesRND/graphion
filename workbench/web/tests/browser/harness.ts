@@ -1,24 +1,40 @@
 // The parent page of the browser checks. It does the core's part: it reads a
-// structure document, lays it out and hands plain data to a diagram view. The view
-// lives in a frame, so its window and document are not this page's.
+// structure document, lays it out, hands plain data to a diagram view and answers
+// what the view asks for. The view lives in a frame, so its window and document are
+// not this page's, and every message between the two crosses as a copy.
 import { projectScope } from '../../src/core/scene'
-import { readStructure } from '../../src/core/structure'
+import { readStructure, type StructureDocument } from '../../src/core/structure'
+import { EMPTY_WORKSPACE, reduce, type Intent, type Selection, type Workspace } from '../../src/core/workspace'
 import type { Drawing } from '../../src/layout/drawing'
 import { elkLayered } from '../../src/layout/elk'
 import { sizeScene } from '../../src/layout/metrics'
-import type { MountView, View } from '../../src/views/host'
+import type { DiagramView, mountDiagram } from '../../src/views/diagram'
 import { textMeasure } from '../../src/views/measure'
 
 declare global {
   interface Window {
-    workbenchViews?: { mountDiagram: MountView<Drawing> }
+    workbenchViews?: { mountDiagram: typeof mountDiagram }
     harness: typeof harness
   }
 }
 
 let frame: HTMLIFrameElement | undefined
-let view: View<Drawing> | undefined
+let selectable = true
+let view: DiagramView | undefined
 let drawing: Drawing | undefined
+let model: StructureDocument | undefined
+let workspace: Workspace = EMPTY_WORKSPACE
+/** Every intent the view sent, as it arrived. */
+const intents: unknown[] = []
+
+// An intent is copied on its way in and the selection on its way out, as they
+// would be between two windows.
+function send(intent: Intent): void {
+  const arrived = JSON.parse(JSON.stringify(intent)) as Intent
+  intents.push(arrived)
+  workspace = reduce(model!, workspace, arrived)
+  view!.select(structuredClone(workspace.selection))
+}
 
 async function build(data: Drawing): Promise<void> {
   const next = document.createElement('iframe')
@@ -30,15 +46,22 @@ async function build(data: Drawing): Promise<void> {
   })
   const hostWindow = next.contentWindow as Window & typeof globalThis
   const container = hostWindow.document.querySelector<HTMLElement>('#host')!
-  view = hostWindow.workbenchViews!.mountDiagram({ window: hostWindow, container })
+  view = hostWindow.workbenchViews!.mountDiagram({ window: hostWindow, container }, selectable ? { send } : {})
   view.update(data)
+  view.select(structuredClone(workspace.selection))
   frame = next
 }
 
 const harness = {
-  /** Show one scope of a structure document in a new frame. */
-  async open(structure: unknown, scope?: string): Promise<void> {
-    const scene = projectScope(readStructure(structure), scope)
+  /**
+   * Show one scope of a structure document in a new frame. Pass `inert` for a
+   * diagram that is given no way to send, which only shows its drawing.
+   */
+  async open(structure: unknown, scope?: string, mode?: 'inert'): Promise<void> {
+    model = readStructure(structure)
+    workspace = EMPTY_WORKSPACE
+    selectable = mode !== 'inert'
+    const scene = projectScope(model, scope)
     drawing = await elkLayered()(sizeScene(scene, textMeasure({ window, container: document.body })))
     await build(structuredClone(drawing))
   },
@@ -48,6 +71,12 @@ const harness = {
     drawing = await elkLayered()(sizeScene(scene, textMeasure({ window, container: document.body })))
     view!.update(structuredClone(drawing))
   },
+  /** Ask the reducer for a selection, as another view of the same workspace would. */
+  select(item: Selection | null): void {
+    send(item ? { type: 'select', item } : { type: 'clear' })
+  },
+  selection: (): Selection | null => workspace.selection,
+  intents: (): unknown[] => intents,
   /**
    * Move the view the only way a view moves: destroy it, then build it again in a
    * new frame from a JSON copy. Returns how many elements the old view left behind.
