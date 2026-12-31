@@ -1,6 +1,6 @@
 // The workspace is what a reader has chosen to look at. The core is its only writer:
 // views send intents as plain data, and the reducer answers each with the next state.
-import { canOpen, scopeTrail } from './navigation'
+import { canOpen, isComposite, scopeTrail } from './navigation'
 import { ROOT, wireConnection } from './scene'
 import { isRecord, type StructureDocument } from './structure'
 
@@ -16,6 +16,8 @@ export type Selection =
 export interface Workspace {
   scope: string
   selection: Selection | null
+  /** Expanded paths in this snapshot, including those behind a closed parent. */
+  expanded: readonly string[]
 }
 
 /** What a view asks for. The reducer decides whether it happens. */
@@ -24,8 +26,10 @@ export type Intent =
   | { type: 'clear' }
   | { type: 'enter'; path: string }
   | { type: 'up'; path: string }
+  | { type: 'expand'; path: string }
+  | { type: 'collapse'; path: string }
 
-export const EMPTY_WORKSPACE: Workspace = { scope: ROOT, selection: null }
+export const EMPTY_WORKSPACE: Workspace = { scope: ROOT, selection: null, expanded: [] }
 
 /**
  * The item an intent names, rebuilt from its own values. An intent comes from a
@@ -57,6 +61,15 @@ export function reduce(structure: StructureDocument, state: Workspace, intent: I
   // Read the type from the value that arrived, not from what its sender promised.
   const request: unknown = intent
   if (!isRecord(request)) return state
+  if (request.type === 'expand' || request.type === 'collapse') {
+    const { path } = request
+    if (typeof path !== 'string' || !drawnBlock(state.scope, state.expanded, path)) return state
+    if (!isComposite(structure, path)) return state
+    const open = request.type === 'expand'
+    if (open === state.expanded.includes(path)) return state
+    const expanded = open ? [...state.expanded, path] : state.expanded.filter((item) => item !== path)
+    return { ...state, expanded }
+  }
   if (request.type === 'enter' || request.type === 'up') {
     const { path } = request
     if (typeof path !== 'string' || path === state.scope) return state
@@ -70,11 +83,20 @@ export function reduce(structure: StructureDocument, state: Workspace, intent: I
   return { ...state, selection }
 }
 
-/**
- * Only direct children are drawn as blocks. A wire lives inside its owner,
- * whereas a block and its ports are visible in the parent's drawing.
- */
-export function visibleAncestor(structure: StructureDocument, { scope, selection }: Workspace): string | null {
+/** A descendant is drawn if every composite between it and the scope is open. */
+export function drawnBlock(scope: string, expanded: readonly string[], path: string): boolean {
+  return path.startsWith(scope + '/') && !closedParent(scope, expanded, path)
+}
+
+function closedParent(scope: string, expanded: readonly string[], path: string): string | undefined {
+  const trail = scopeTrail(path)
+  const index = trail.indexOf(scope)
+  if (index < 0) return undefined
+  return trail.slice(index + 1, -1).find((parent) => !expanded.includes(parent))
+}
+
+/** A wire is inside its owner. A block and its ports are visible even when it is closed. */
+export function visibleAncestor(structure: StructureDocument, { scope, selection, expanded }: Workspace): string | null {
   if (!selection) return null
   let path: string
   if (selection.kind === 'wire') {
@@ -84,12 +106,8 @@ export function visibleAncestor(structure: StructureDocument, { scope, selection
   } else {
     path = selection.path
   }
-  const trail = scopeTrail(path)
-  const index = trail.indexOf(scope)
-  if (index < 0) return null
-  const child = trail[index + 1]
-  if (!child || (child === path && selection.kind !== 'wire')) return null
-  return child
+  if (!path.startsWith(scope + '/')) return null
+  return closedParent(scope, expanded, path) ?? (selection.kind === 'wire' && !expanded.includes(path) ? path : null)
 }
 
 /** Whether two selections name the same item. */

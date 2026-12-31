@@ -15,6 +15,7 @@ import {
 import { createRoot } from 'react-dom/client'
 import {
   ControlButton,
+  ConnectionMode,
   Controls,
   EdgeLabelRenderer,
   getViewportForBounds,
@@ -54,7 +55,7 @@ interface Interaction {
 
 const InteractionContext = createContext<Interaction>({ scope: '', selection: null, ancestor: null, send: undefined })
 
-type DiagramNode = Node<{ node: DrawnNode; href: string | null }, 'node'>
+type DiagramNode = Node<{ node: DrawnNode; name: string; href: string | null }, 'node'>
 type DiagramWire = Edge<{ wire: DrawnWire }, 'wire'>
 
 // Reserve 48 px for the 26 px controls and their 15 px inset on the left, and
@@ -116,11 +117,13 @@ const METRICS = {
   '--port-font': FONTS.port,
   '--label-font': FONTS.label,
   '--block-padding': `${BLOCK.padding}px`,
+  '--block-header': `${BLOCK.header}px`,
+  '--header-inset': `${BLOCK.inset}px`,
 } as CSSProperties
 
 // No control in a node takes part in panning: a drag that starts on one moves the
 // diagram, and the library withholds the click that would otherwise follow the drag.
-function NodeBox({ data: { node, href } }: NodeProps<DiagramNode>) {
+function NodeBox({ data: { node, name, href } }: NodeProps<DiagramNode>) {
   const { scope, selection, ancestor, send } = useContext(InteractionContext)
   const reveal = useReveal(node)
   // A node that is not a block stands for one of the scope's own ports.
@@ -134,6 +137,7 @@ function NodeBox({ data: { node, href } }: NodeProps<DiagramNode>) {
       className={`wb-node wb-${node.kind}${node.composite ? ' wb-composite' : ''}${mark}`}
       data-node={node.id}
       data-kind={node.kind}
+      data-expanded={node.expanded}
       style={{ width: node.width, height: node.height }}
     >
       {send && (
@@ -141,7 +145,7 @@ function NodeBox({ data: { node, href } }: NodeProps<DiagramNode>) {
           type="button"
           className="wb-body"
           // A port is named with its block, as several blocks have a port called `x`.
-          aria-label={item.kind === 'block' ? `Inspect ${node.title}` : `Inspect port ${item.path}.${item.port}`}
+          aria-label={item.kind === 'block' ? `Inspect ${name}` : `Inspect port ${item.path}.${item.port}`}
           // A selected item is the current one of its diagram. It is no toggle: pressing it again keeps it.
           aria-current={selected}
           aria-description={contains ? 'Contains the selection' : undefined}
@@ -149,14 +153,37 @@ function NodeBox({ data: { node, href } }: NodeProps<DiagramNode>) {
           onFocus={reveal}
         />
       )}
-      <div className="wb-title">{node.title}</div>
+      <div className="wb-heading">
+        {node.composite && send && (
+          <button
+            type="button"
+            className="wb-disclosure"
+            aria-label={`${node.expanded ? 'Collapse' : 'Expand'} ${name}`}
+            aria-expanded={!!node.expanded}
+            title={node.expanded ? 'Collapse in place' : 'Expand in place'}
+            onFocus={reveal}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && event.repeat) event.preventDefault()
+            }}
+            onClick={singleClick(() => send({ type: node.expanded ? 'collapse' : 'expand', path: node.id }))}
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+              <rect x="1.75" y="1.75" width="12.5" height="12.5" rx="1.5" />
+              <path d="M4.5 8h7" />
+              {!node.expanded && <path d="M8 4.5v7" />}
+            </svg>
+          </button>
+        )}
+        <div className="wb-title">{node.title}</div>
+        {href && <OpenLink node={node} name={name} href={href} reveal={reveal} />}
+      </div>
       {node.kind === 'block' && <div className="wb-subtitle">{node.subtitle}</div>}
       {node.ports.map((port) => (
         <div key={port.name}>
           {node.kind === 'block' && <PortName path={node.id} port={port} />}
           <Handle
             id={port.name}
-            type={port.side === 'in' ? 'target' : 'source'}
+            type="source"
             position={port.side === 'in' ? Position.Left : Position.Right}
             isConnectable={false}
             className="wb-port"
@@ -165,7 +192,6 @@ function NodeBox({ data: { node, href } }: NodeProps<DiagramNode>) {
           />
         </div>
       ))}
-      {href && <OpenLink node={node} href={href} reveal={reveal} />}
     </div>
   )
 }
@@ -201,20 +227,21 @@ function PortName({ path, port }: { path: string; port: GraphPort }) {
 
 interface OpenLinkProps {
   node: DrawnNode
+  name: string
   href: string
   reveal: (event: FocusEvent<HTMLElement>) => void
 }
 
 // Entering has its own control, so the rest of the block is free to be selected.
-function OpenLink({ node, href, reveal }: OpenLinkProps) {
+function OpenLink({ node, name, href, reveal }: OpenLinkProps) {
   const { send } = useContext(InteractionContext)
   return (
     <a
       className="wb-open"
       href={href}
       draggable={false}
-      title={`Open ${node.title}`}
-      aria-label={`Open ${node.title}`}
+      title={`Open ${name}`}
+      aria-label={`Open ${name}`}
       onClick={scopeClick(send, { type: 'enter', path: node.id })}
       onFocus={reveal}
     >
@@ -282,10 +309,11 @@ const edgeTypes = { wire: WirePath }
 interface DiagramProps extends Omit<Interaction, 'scope'> {
   host: ViewHost
   drawing: Drawing
+  anchor: string | undefined
   navigation: Navigation | undefined
 }
 
-function Diagram({ host, drawing, navigation, selection, ancestor, send }: DiagramProps) {
+function Diagram({ host, drawing, anchor, navigation, selection, ancestor, send }: DiagramProps) {
   const [flow, setFlow] = useState<ReactFlowInstance<DiagramNode, DiagramWire> | null>(null)
   const [fit, setFit] = useState(() => fitDrawing(drawing, host.container))
   // A remembered view is the reader's choice until it would show an empty canvas, as
@@ -296,6 +324,21 @@ function Diagram({ host, drawing, navigation, selection, ancestor, send }: Diagr
     return viewport && showsNode(drawing, viewport, { x: 0, y: 0, width, height }) ? viewport : undefined
   })
   const following = useRef(!saved)
+  const previous = useRef(drawing)
+
+  // The disclosure always has the same offset from its block's top left.
+  // Compensate for ELK's translation before the replacement drawing paints.
+  useLayoutEffect(() => {
+    const before = previous.current
+    previous.current = drawing
+    if (!flow || !anchor || before === drawing) return
+    const from = before.nodes.find((node) => node.id === anchor)
+    const to = drawing.nodes.find((node) => node.id === anchor)
+    if (!from || !to) return
+    following.current = false
+    const { x, y, zoom } = flow.getViewport()
+    void flow.setViewport({ x: x + (from.x - to.x) * zoom, y: y + (from.y - to.y) * zoom, zoom })
+  }, [flow, drawing, anchor])
 
   // Read the transform before React Flow tears down this scope. Fitted scopes
   // must fit the current host size on return, even if it changed while away.
@@ -308,11 +351,11 @@ function Diagram({ host, drawing, navigation, selection, ancestor, send }: Diagr
   }, [drawing.scope, flow, navigation])
 
   useEffect(() => {
-    following.current = !saved
+    setFit(fitDrawing(drawing, host.container))
     const observer = new host.window.ResizeObserver(() => setFit(fitDrawing(drawing, host.container)))
     observer.observe(host.container)
     return () => observer.disconnect()
-  }, [host, drawing, saved])
+  }, [host, drawing])
 
   useEffect(() => {
     if (!flow) return
@@ -325,18 +368,25 @@ function Diagram({ host, drawing, navigation, selection, ancestor, send }: Diagr
     void flow.setViewport(fit)
   }, [drawing, fit, flow, host])
 
-  const nodes = useMemo(
-    () =>
-      drawing.nodes.map((node): DiagramNode => ({
-        id: node.id,
-        type: 'node',
-        position: { x: node.x, y: node.y },
-        width: node.width,
-        height: node.height,
-        data: { node, href: (node.composite && navigation?.linkTo(node.id)) || null },
-      })),
-    [drawing, navigation],
-  )
+  const nodes = useMemo(() => {
+    // Different open branches may have children with the same local name.
+    const counts = new Map<string, number>()
+    for (const { kind, title } of drawing.nodes) {
+      if (kind === 'block') counts.set(title, (counts.get(title) ?? 0) + 1)
+    }
+    return drawing.nodes.map((node): DiagramNode => ({
+      id: node.id,
+      type: 'node',
+      position: { x: node.x, y: node.y },
+      width: node.width,
+      height: node.height,
+      data: {
+        node,
+        name: counts.get(node.title) === 1 ? node.title : node.id,
+        href: (node.composite && navigation?.linkTo(node.id)) || null,
+      },
+    }))
+  }, [drawing, navigation])
   // Wires from one port share their first stretch, and the last one drawn covers the
   // others there. The selected wire goes on top so its mark shows from end to end.
   const raised = selection?.kind === 'wire' ? selection.id : null
@@ -369,6 +419,9 @@ function Diagram({ host, drawing, navigation, selection, ancestor, send }: Diagr
           edges={edges}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
+          // A composite input receives an outside wire and supplies an inside one.
+          // Each read-only handle can serve as either end.
+          connectionMode={ConnectionMode.Loose}
           defaultViewport={saved ?? fit}
           onInit={setFlow}
           onMoveStart={(event) => {
@@ -440,6 +493,8 @@ export interface DiagramOptions {
 }
 
 export interface DiagramView extends View<Drawing> {
+  /** Keep this block's disclosure fixed on screen when replacing the same scope. */
+  update(drawing: Drawing, anchor?: string): void
   /**
    * Mark the selected item or its nearest drawn ancestor if supplied.
    * Geometry, pan and zoom stay as they are.
@@ -451,6 +506,7 @@ export function mountDiagram(host: ViewHost, { linkTo, send }: DiagramOptions = 
   const root = createRoot(host.container)
   const navigation = linkTo && { linkTo, viewports: new Map<string, Viewport>() }
   let drawing: Drawing | undefined
+  let anchor: string | undefined
   let selection: Selection | null = null
   let ancestor: string | null = null
   const render = () => {
@@ -461,6 +517,7 @@ export function mountDiagram(host: ViewHost, { linkTo, send }: DiagramOptions = 
         key={drawing.scope}
         host={host}
         drawing={drawing}
+        anchor={anchor}
         navigation={navigation}
         selection={selection}
         ancestor={ancestor}
@@ -469,8 +526,9 @@ export function mountDiagram(host: ViewHost, { linkTo, send }: DiagramOptions = 
     )
   }
   return {
-    update: (next) => {
+    update: (next, path) => {
       drawing = next
+      anchor = path
       render()
     },
     select: (next, containing = null) => {

@@ -43,19 +43,24 @@ automatically with signal flow from left to right.
   shows both ends and their channel ranges. Click anywhere in a linked
   row to inspect the item it names. Press Escape or click the empty canvas
   to clear the selection.
-- Click the chevron on a double-outlined block to open it, or select the
+- Click the boxed **+** on a double-outlined block to expand it in place.
+  Click **−** to collapse it. The button stays put at the current zoom.
+  Press **Fit** to see the whole drawing again. You can also select the
+  block and use **Expand** or **Collapse** in the inspector.
+- Click the chevron after the name to open the block on its own, or select the
   block and use Open in the inspector. The block's own ports appear at the
   edges of the diagram. Use an ancestor breadcrumb to return to that
   scope. Click the current breadcrumb to inspect the scope itself, including
   the root. The browser's Back and Forward buttons also work. The tab
   title shows the path to the current scope.
-- The inspector keeps the same item as you navigate. A dashed blue outline
+- The inspector keeps the same item as you navigate, expand or collapse. A dashed blue outline
   marks the composite that contains it when the item is hidden inside.
   For example, select `fir` inside `dut/ddc1` and return to `root`. Follow
   the dashed outlines on `dut` and then `ddc1` to find `fir` again.
-  If an item's facts cannot be read, use **Back to diagram** to return
-  to the last good selection.
-- Tab reaches every block and chevron, and Enter acts on the one in focus.
+  If an item or expansion fails, use **Back to diagram** to return
+  to the last working view.
+- Tab reaches the block, then the expand or collapse button, then the
+  chevron. Enter acts on the one in focus.
   Use a block's inspector rows to reach its ports and a port's rows to
   reach its connections. Clearing from the inspector focuses the current
   breadcrumb.
@@ -67,7 +72,12 @@ automatically with signal flow from left to right.
   Fit button makes the current scope follow the window size again. The
   diagram is read-only.
 
-In the DDC example, select the `bands` port of `dut` to compare its
+In the DDC example, expand `dut` and then `ddc1` to see the middle branch
+alongside the other two. Collapse and expand `dut` again. The page remembers
+that `ddc1` was expanded, even when you open `dut` on its own. Reloading
+clears the selection and collapses every block.
+
+Select the `bands` port of `dut` to compare its
 declared shape `(3 * C, N / 16)` with the resolved `(6, 256)`. Open `dut`
 to see how three branches fill `bands`.
 Open `ddc1` to see the tuner and filters in the middle branch. The address

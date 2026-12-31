@@ -19,8 +19,14 @@ const node = (surface: Surface, path: string) => surface.locator(`[data-node="${
 /** A port wherever it is drawn: on its block, or at the edge of its block's own diagram. */
 const port = (surface: Surface, path: string, name: string) =>
   surface.getByRole('button', { name: `Inspect port ${path}.${name}`, exact: true })
-// A block's middle can lie on a port's name. Its title never does.
-const TITLE = { position: { x: 16, y: 14 } }
+// Aim at the actual title, even when a composite's controls are scaled down.
+async function pressTitle(button: Locator, touch = false) {
+  const box = (await button.boundingBox())!
+  const at = await centre(button.locator('..').locator('.wb-title'))
+  const position = { x: at.x - box.x, y: at.y - box.y }
+  if (touch) await button.tap({ position })
+  else await button.click({ position })
+}
 const enter = (page: Page, name: string) => page.getByRole('main').getByRole('link', { name: `Open ${name}` })
 const viewport = (surface: Surface) => surface.locator('.react-flow__viewport').evaluate((view) => view.style.transform)
 const scope = (page: Page) => page.locator('[data-scope]')
@@ -132,7 +138,7 @@ for (const name of TOPOLOGIES) {
     await expect(inspector(page)).toHaveText('Select a block, a port or a wire to see its facts.')
 
     const block = find(chosen.block)
-    await body(page, block.path.split('/').at(-1)!).click(TITLE)
+    await pressTitle(body(page, block.path.split('/').at(-1)!))
     await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText(block.path.split('/').at(-1)!)
     let view = await shown(page)
     expect(view).toEqual(expected(structure, { kind: 'block', path: block.path }))
@@ -202,7 +208,7 @@ test('a press on a block selects it without opening it, and both ways in leave t
 }) => {
   await page.goto(url)
   await expect(scope(page)).toHaveAttribute('data-scope', 'root')
-  await body(page, 'dut').click(TITLE)
+  await pressTitle(body(page, 'dut'))
   await expect(body(page, 'dut')).toHaveAttribute('aria-current', 'true')
   await expect(node(page, 'root/dut')).toContainClass('wb-selected')
   await expect(page.locator('.wb-selected')).toHaveCount(1)
@@ -224,7 +230,7 @@ test('a press on a block selects it without opening it, and both ways in leave t
   await expect(body(page, 'dut')).toHaveAttribute('aria-current', 'true')
   await expect(inspector(page).getByRole('link', { name: 'Open dut' })).toBeVisible()
 
-  await body(page, 'stim').click(TITLE)
+  await pressTitle(body(page, 'stim'))
   await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim')
   await expect(inspector(page).getByRole('link')).toHaveCount(0)
   await enter(page, 'dut').click()
@@ -240,7 +246,7 @@ for (const kind of ['block', 'port', 'wire']) {
     const branch = 'root/dut/ddc1'
     await page.goto(url + '#' + branch)
     await expect(scope(page)).toHaveAttribute('data-scope', branch)
-    if (kind === 'block') await body(page, 'fir').click(TITLE)
+    if (kind === 'block') await pressTitle(body(page, 'fir'))
     else if (kind === 'port') await port(page, branch + '/fir', 'y').click()
     else {
       const id = await page.locator('path[data-wire]').first().getAttribute('data-wire')
@@ -348,7 +354,7 @@ test('selecting leaves the pan and zoom the reader chose, and a fitted diagram s
   const fitted = await viewport(page)
   const width = () => page.getByRole('main').evaluate((main) => main.clientWidth)
   const before = await width()
-  await body(page, 'dut').click(TITLE)
+  await pressTitle(body(page, 'dut'))
   await port(page, 'root/check', 'psd1').click()
   await page.keyboard.press('Escape')
   expect(await viewport(page)).toBe(fitted)
@@ -366,7 +372,7 @@ test('selecting leaves the pan and zoom the reader chose, and a fitted diagram s
   await page.mouse.up()
   const chosen = await viewport(page)
   await settled(page)
-  await body(page, 'scope0').click(TITLE)
+  await pressTitle(body(page, 'scope0'))
   await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('scope0')
   await port(page, 'root/scope0', 'psd').click()
   await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('psd')
@@ -382,8 +388,7 @@ test('a drag that starts on a block, a port, a wire or its label pans and select
   await page.goto(url)
   await expect(scope(page)).toHaveAttribute('data-scope', 'root')
   const title = async (name: string) => {
-    const { x, y } = (await body(page, name).boundingBox())!
-    return { x: x + TITLE.position.x, y: y + TITLE.position.y }
+    return centre(body(page, name).locator('..').locator('.wb-title'))
   }
   const starts = [
     () => title('scope1'),
@@ -411,7 +416,7 @@ test('a drag that starts on a block, a port, a wire or its label pans and select
 
 test('a press on the empty canvas lets go of the selection, and a drag across it does not', async ({ page }) => {
   await page.goto(url)
-  await body(page, 'check').click(TITLE)
+  await pressTitle(body(page, 'check'))
   await expect(body(page, 'check')).toHaveAttribute('aria-current', 'true')
   const before = await viewport(page)
   await page.mouse.move(60, 150)
@@ -436,13 +441,17 @@ test('the keyboard selects a block, then reaches its ports and their connections
   await page.keyboard.press('Tab')
   await expect(body(page, 'dut')).toBeFocused()
   await page.keyboard.press('Tab')
+  await expect(page.getByRole('main').getByRole('button', { name: 'Expand dut' })).toBeFocused()
+  await page.keyboard.press('Tab')
   await expect(enter(page, 'dut')).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
   await page.keyboard.press('Shift+Tab')
   await page.keyboard.press('Enter')
   await expect(body(page, 'dut')).toHaveAttribute('aria-current', 'true')
   await expect(scope(page)).toHaveAttribute('data-scope', 'root')
   await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('dut')
   await expect(body(page, 'dut')).toBeFocused()
+  await page.keyboard.press('Tab')
   await page.keyboard.press('Tab')
   await page.keyboard.press('Tab')
   await expect(body(page, 'scope_in')).toBeFocused()
@@ -493,7 +502,7 @@ test('unresolved facts show on the block, the port and the wire they apply to', 
   await page.route('**/structure.json', (route) => route.fulfill({ json: structure }))
   await page.goto(url)
   const open = inspector(page).getByRole('region', { name: 'Unresolved' })
-  await body(page, 'dut').click(TITLE)
+  await pressTitle(body(page, 'dut'))
   await expect(open.locator('.wb-fact')).toHaveText([
     'value_type of freqs' + 'The annotation is opaque.',
     'shape of bands' + 'N is not known yet.',
@@ -506,7 +515,7 @@ test('unresolved facts show on the block, the port and the wire they apply to', 
   const at = await onWire(page, 'wire-0')
   await page.mouse.click(at.x, at.y)
   await expect(open.locator('.wb-fact')).toHaveText(['channels' + 'Bounds await setup.'])
-  await body(page, 'stim').click(TITLE)
+  await pressTitle(body(page, 'stim'))
   await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim')
   await expect(open).toHaveCount(0)
 })
@@ -521,7 +530,7 @@ test('recover from an unreadable item at the root by keyboard or pointer, in the
     return route.fulfill({ json: structure })
   })
   await page.goto(url)
-  await body(page, 'stim').click(TITLE)
+  await pressTitle(body(page, 'stim'))
   const current = page.getByRole('navigation').getByRole('button')
   const back = page.getByRole('button', { name: 'Back to diagram' })
   for (const keyboard of [true, false]) {
@@ -553,9 +562,9 @@ test('a record that cannot be read is reported, and the selection stays as it wa
   dut.declarations.find((declaration) => declaration.name === 'bands')!.shape = [null] as unknown as []
   await page.route('**/structure.json', (route) => route.fulfill({ json: structure }))
   await page.goto(url)
-  await body(page, 'stim').click(TITLE)
+  await pressTitle(body(page, 'stim'))
   await expect(body(page, 'stim')).toHaveAttribute('aria-current', 'true')
-  await body(page, 'dut').click(TITLE)
+  await pressTitle(body(page, 'dut'))
   await expect(page.getByRole('alert')).toContainText("The description's record of the selected item cannot be read.")
   await expect(page.getByRole('main')).toBeHidden()
   // Opening a scope brings the views back.
@@ -577,7 +586,7 @@ test('a standalone leaf is selected like any block and has no way in', async ({ 
   structure.rates.ports = { root: structure.rates.ports['root/tone']! }
   await page.route('**/structure.json', (route) => route.fulfill({ json: structure }))
   await page.goto(workbenchUrl('time-domain'))
-  await body(page, 'root').click(TITLE)
+  await pressTitle(body(page, 'root'))
   expect(await shown(page)).toEqual(expected(structure, { kind: 'block', path: 'root' }))
   await expect(inspector(page).getByRole('link')).toHaveCount(0)
   await port(page, 'root', 'y').click()
@@ -594,7 +603,7 @@ test('in a narrow window the inspector takes the foot of the page only while som
   await expect(inspector(page)).toBeHidden()
   const height = () => page.getByRole('main').evaluate((main) => main.clientHeight)
   const whole = await height()
-  await body(page, 'dut').click(TITLE)
+  await pressTitle(body(page, 'dut'))
   await expect(inspector(page)).toBeVisible()
   await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('dut')
   const panel = (await inspector(page).boundingBox())!
@@ -647,7 +656,7 @@ test.describe('by touch', () => {
     const session = await page.context().newCDPSession(page)
     await page.goto(url)
     await expect(scope(page)).toHaveAttribute('data-scope', 'root')
-    await body(page, 'dut').tap(TITLE)
+    await pressTitle(body(page, 'dut'), true)
     await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('dut')
     await port(page, 'root/dut', 'bands').tap()
     await expect(subtitle(page)).toHaveText('Output of dut')
@@ -655,8 +664,7 @@ test.describe('by touch', () => {
     await page.touchscreen.tap(wire.x, wire.y)
     await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim.y → dut.x')
 
-    const corner = (await body(page, 'scope1').boundingBox())!
-    const from = { x: corner.x + TITLE.position.x, y: corner.y + TITLE.position.y }
+    const from = await centre(node(page, 'root/scope1').locator('.wb-title'))
     const before = await viewport(page)
     const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', points: { x: number; y: number }[]) =>
       session.send('Input.dispatchTouchEvent', { type, touchPoints: points })
@@ -667,7 +675,7 @@ test.describe('by touch', () => {
     await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim.y → dut.x')
 
     // The inspector's way in does not depend on how small the block is drawn.
-    await body(page, 'dut').tap(TITLE)
+    await pressTitle(body(page, 'dut'), true)
     await inspector(page).getByRole('link', { name: 'Open dut' }).tap()
     await expect(scope(page)).toHaveAttribute('data-scope', 'root/dut')
     await page.goBack()
@@ -788,7 +796,7 @@ test.describe('in a foreign frame', () => {
     const chosen = await viewport(frame)
     await settled(frame)
 
-    await body(frame, 'dut').click(TITLE)
+    await pressTitle(body(frame, 'dut'))
     await expect(body(frame, 'dut')).toHaveAttribute('aria-current', 'true')
     await port(frame, 'root/dut', 'bands').click()
     await expect(port(frame, 'root/dut', 'bands')).toHaveAttribute('aria-current', 'true')
@@ -890,7 +898,7 @@ test('the highlighted wire takes the click on a shared stretch, including after 
 
 test('the inspector names equal-shaped ports and accepts a click on the name', async ({ page }) => {
   await page.goto(url)
-  await body(page, 'check').click(TITLE)
+  await pressTitle(body(page, 'check'))
   const inputs = inspector(page).getByRole('region', { name: 'Inputs' })
   for (const name of ['psd0', 'psd1', 'psd2']) {
     await expect(inputs.getByRole('button', { name: `${name} <f8 (2, 256)` })).toBeVisible()
@@ -931,7 +939,7 @@ test('non-text facts fail before React renders or the selection changes', async 
   Object.assign(dut.storage!, { bands: { invalid: true } })
   await page.route('**/structure.json', (route) => route.fulfill({ json: structure }))
   await page.goto(url)
-  await body(page, 'stim').click(TITLE)
+  await pressTitle(body(page, 'stim'))
   await port(page, 'root/dut', 'bands').click()
   await expect(page.getByRole('alert')).toContainText('Expected text for each inspection fact.')
   await page.goto(url + '#root/dut')
@@ -958,7 +966,7 @@ test('a rejected inspector row cannot take focus from the next diagram selection
   await expect(current).toBeFocused()
   await nav.getByRole('link', { name: 'root' }).click()
   await expect(subtitle(page)).toHaveText('Output of dut')
-  await body(page, 'stim').click(TITLE)
+  await pressTitle(body(page, 'stim'))
   await expect(inspector(page).locator('h2')).toHaveText('stim')
   await expect(body(page, 'stim')).toBeFocused()
 })
@@ -966,14 +974,14 @@ test('a rejected inspector row cannot take focus from the next diagram selection
 test('the inspector starts a new item at the top and keeps diagram focus', async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 430 })
   await page.goto(url)
-  await body(page, 'check').click(TITLE)
+  await pressTitle(body(page, 'check'))
   const panel = inspector(page)
   await expect(panel.locator('h2')).toHaveText('check')
   await panel.evaluate((element) => {
     element.scrollTop = element.scrollHeight
   })
   await expect(panel.locator('h2')).not.toBeInViewport()
-  await body(page, 'dut').click(TITLE)
+  await pressTitle(body(page, 'dut'))
   await expect(panel.locator('h2')).toHaveText('dut')
   await expect(panel.locator('h2')).toBeInViewport()
   await expect(panel.getByRole('link', { name: 'Open dut' })).toBeInViewport()
@@ -1015,7 +1023,7 @@ test('the narrow inspector keeps a manual pan unless it would hide every node', 
   await pan(20)
   const chosen = await viewport(page)
   const dut = body(page, 'dut')
-  await dut.click(TITLE)
+  await pressTitle(dut)
   await expect(inspector(page).locator('h2')).toHaveText('dut')
   await expect(dut).toBeInViewport()
   expect(await viewport(page)).toBe(chosen)
@@ -1023,7 +1031,7 @@ test('the narrow inspector keeps a manual pan unless it would hide every node', 
   await expect(inspector(page)).toBeHidden()
   await pan(155)
   const before = await viewport(page)
-  await dut.click(TITLE)
+  await pressTitle(dut)
   await expect(inspector(page).locator('h2')).toHaveText('dut')
   await expect.poll(() => viewport(page)).not.toBe(before)
   for (const drawn of await page.locator('[data-node]').all()) await expect(drawn).toBeInViewport({ ratio: 0.99 })

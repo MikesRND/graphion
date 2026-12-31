@@ -51,13 +51,13 @@
    in it asks for its own. */
 .wb-body,
 button.wb-port-name,
+.wb-disclosure,
 .wb-open {
   pointer-events: auto;
   cursor: pointer;
 }
 
-/* The body lies under the names, which take no pointer events, so a press anywhere
-   on the block that is not a port or the enter control lands on it. */
+/* A press on the title or subtitle lands on the body underneath it. */
 .wb-body {
   position: absolute;
   inset: 0;
@@ -82,11 +82,28 @@ button.wb-port-name,
   outline-offset: 5px;
 }
 
-/* A 24 px square around the 16 px chevron, which stays where the layout left room for it. */
-.wb-open {
-  position: absolute;
-  top: 5px;
-  right: calc(var(--block-padding) - 4px);
+/* Keep the name over the inspect button, between two separate 24 px targets. */
+.wb-block .wb-heading {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px var(--block-padding) 0;
+  height: 24px;
+  box-sizing: content-box;
+  pointer-events: none;
+}
+
+.wb-disclosure {
+  border: 0;
+  margin: 0 0 0 -4px;
+  padding: 0;
+  background: transparent;
+}
+
+.wb-open,
+.wb-disclosure {
+  position: relative;
+  flex: none;
   display: grid;
   place-items: center;
   width: 24px;
@@ -95,24 +112,63 @@ button.wb-port-name,
   color: #245f92;
 }
 
-.wb-open:hover,
-.wb-open:focus-visible {
+.wb-heading :is(.wb-open, .wb-disclosure):is(:hover, :focus-visible) {
   background: rgb(36 95 146 / 14%);
 }
 
-.wb-open:focus-visible {
+.wb-heading :is(.wb-open, .wb-disclosure):focus-visible {
   outline: 2px solid #245f92;
   outline-offset: 1px;
 }
 
 .wb-title {
-  position: absolute;
-  left: var(--block-padding);
-  right: var(--block-padding);
-  top: 8px;
   font: var(--title-font);
   line-height: 18px;
   white-space: nowrap;
+}
+
+/* The expanded block frames live children and wires. Only its header and
+   ports take presses, so the interior stays transparent to wire targets. */
+.wb-composite[data-expanded="true"] {
+  background: transparent;
+}
+
+.wb-composite[data-expanded="true"] .wb-body {
+  bottom: auto;
+  height: var(--block-header);
+  background: #fff;
+  margin: var(--header-inset);
+  border-radius: 4px;
+}
+
+.wb-composite[data-expanded="true"].wb-selected .wb-body {
+  background: #eef5fd;
+}
+
+.wb-heading .wb-title {
+  position: relative;
+  pointer-events: none;
+}
+
+.wb-composite[data-expanded="true"] .wb-port-name {
+  transform: translateY(-100%);
+}
+
+/* The name moves above the internal wire. Keep the dot in its hit area. */
+.wb-composite[data-expanded="true"] button.wb-port-name::after {
+  content: '';
+  position: absolute;
+  bottom: -8px;
+  width: 16px;
+  height: 16px;
+}
+
+.wb-port-name.wb-in::after {
+  left: 2px;
+}
+
+.wb-port-name.wb-out::after {
+  right: 2px;
 }
 
 .wb-subtitle {
@@ -134,6 +190,9 @@ button.wb-port-name,
 
 .wb-input .wb-title,
 .wb-output .wb-title {
+  position: absolute;
+  left: var(--block-padding);
+  right: var(--block-padding);
   top: 0;
   bottom: 0;
   line-height: 28px;

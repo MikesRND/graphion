@@ -39,8 +39,12 @@ export function scopeTrail(path: string): string[] {
 
 /** Follow recorded children only. The root alone can be opened even when it is a leaf. */
 export function canOpen(structure: StructureDocument, path: string): boolean {
-  if (path === ROOT) return true
-  if (!path.startsWith(ROOT + '/') || !scopeLink(path)) return false
+  return path === ROOT || (scopeLink(path) !== null && isComposite(structure, path))
+}
+
+/** Expanding a reachable composite in place needs no address. */
+export function isComposite(structure: StructureDocument, path: string): boolean {
+  if (!path.startsWith(ROOT + '/')) return false
   const blocks = new Map(structure.description.blocks.map((block) => [block.path, block]))
   let parent = ROOT
   for (const child of scopeTrail(path).slice(1)) {

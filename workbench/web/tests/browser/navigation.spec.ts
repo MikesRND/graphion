@@ -365,6 +365,8 @@ test('Tab brings a composite that was panned out of sight into view before Enter
   // The output sits beside the middle block, so showing it left the top of that block cut off.
   await page.keyboard.press('Shift+Tab')
   await page.keyboard.press('Shift+Tab')
+  await expect(page.getByRole('button', { name: 'Expand ddc2' })).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
   await expect(body(page, 'ddc2')).toBeFocused()
   const middle = page.locator('[data-node="root/dut/ddc1"]')
   await expect(middle).not.toBeInViewport({ ratio: 1 })
@@ -383,10 +385,14 @@ test('Tab brings a composite that was panned out of sight into view before Enter
   await expect(body(page, 'ddc0')).toBeFocused()
   await expect(page.locator('[data-node="root/dut/ddc0"]')).toBeInViewport({ ratio: 1 })
   await page.keyboard.press('Tab')
+  await expect(page.getByRole('button', { name: 'Expand ddc0' })).toBeFocused()
+  await page.keyboard.press('Tab')
   await expect(open(page, 'ddc0')).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(body(page, 'ddc1')).toBeFocused()
   await expect(page.locator('[data-node="root/dut/ddc1"]')).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Tab')
+  await expect(page.getByRole('button', { name: 'Expand ddc1' })).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(open(page, 'ddc1')).toBeFocused()
   await page.keyboard.press('Enter')
@@ -453,21 +459,23 @@ test('a block whose name cannot be written into an address is drawn without a li
   await expect(page.locator('.wb-composite')).toBeInViewport({ ratio: 1 })
   await expect(page.locator('[data-node] a')).toHaveCount(0)
   await expect(page.getByRole('status')).toBeHidden()
+  await page.locator('.wb-disclosure').click()
+  await expect(body(page, 'tone')).toBeVisible()
   // No address spells the name either, so one that tries returns to the root.
   await page.goto(url + '#root/lone%ED%A0%80')
   await expect(page).toHaveURL(url + '#root')
   await expect(page.locator('.wb-composite')).toHaveCount(1)
 })
 
+// Chrome counts taps by the times the events carry, so a double tap stays one
+// however long the page takes to answer the first.
+async function tap(session: CDPSession, { x, y }: { x: number; y: number }, seconds: number) {
+  await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }], timestamp: seconds })
+  await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], timestamp: seconds + 0.03 })
+}
+
 test.describe('by touch', () => {
   test.use({ hasTouch: true })
-
-  // Chrome counts taps by the times the events carry, so a double tap stays one
-  // however long the page takes to answer the first.
-  async function tap(session: CDPSession, { x, y }: { x: number; y: number }, seconds: number) {
-    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }], timestamp: seconds })
-    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], timestamp: seconds + 0.03 })
-  }
 
   test('a tap opens a composite and a finger that starts on one pans or zooms the diagram', async ({ page }) => {
     const session = await page.context().newCDPSession(page)
@@ -602,20 +610,217 @@ test('a double click on an ancestor navigates without selecting the new current 
 
 test('Tab reveals the chevron even when the composite cannot fit', async ({ page }) => {
   const structure = nested()
-  block(structure, 'root/a').definition.qualname = 'FrameRateConversionAndChannelSelectionPipeline'
-  await page.route('**/structure.json', (route) => route.fulfill({ json: structure }))
+  const name = 'FrameRateConversionAndChannelSelectionPipeline'
+  const wide = JSON.parse(JSON.stringify(structure).replaceAll('root/a', 'root/' + name)) as RawStructure
+  await page.route('**/structure.json', (route) => route.fulfill({ json: wide }))
   await page.setViewportSize({ width: 800, height: 670 })
   await page.goto(url)
-  await expectScope(page, 'root', structure)
+  await expectScope(page, 'root', wide)
   for (let step = 0; step < 4; step++) await page.getByRole('button', { name: /zoom in/i }).click()
   await hierarchy(page).getByRole('button').focus()
   await page.keyboard.press('Tab')
-  await expect(body(page, 'a')).toBeFocused()
-  const link = open(page, 'a')
+  await expect(body(page, name)).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(page.getByRole('button', { name: 'Expand ' + name })).toBeFocused()
+  const link = open(page, name)
   await expect(link).not.toBeInViewport()
   await page.keyboard.press('Tab')
   await expect(link).toBeFocused()
   await expect(link).toBeInViewport({ ratio: WHOLE })
   await page.keyboard.press('Enter')
-  await expectScope(page, 'root/a', structure)
+  await expectScope(page, 'root/' + name, wide)
+})
+
+const toggle = (page: Page, path: string) => page.locator(`[data-node="${path}"] .wb-disclosure`)
+const fit = (page: Page) => page.getByRole('button', { name: 'Fit view' }).click()
+
+test('a failed expansion returns to the working drawing and selection without reloading', async ({ page }) => {
+  const damaged = loadFixture('ddc')
+  ownedConnections(damaged, 'root/dut')[0]!.source.port = 'missing'
+  await page.route('**/structure.json', (route) => route.fulfill({ json: damaged }))
+  await page.goto(url)
+  await body(page, 'stim').press('Enter')
+  const dut = toggle(page, 'root/dut')
+  await dut.click()
+  await expect(page.getByRole('alert')).toContainText('missing')
+  await page.getByRole('button', { name: 'Back to diagram' }).press('Enter')
+  await expectScope(page, 'root')
+  await expect(dut).toHaveAttribute('aria-expanded', 'false')
+  await expect(body(page, 'stim')).toHaveAttribute('aria-current', 'true')
+  await expect(page.locator('#inspector h2')).toHaveText('stim')
+  await expect(page).toHaveURL(url)
+})
+
+async function expectAnchored(control: Locator, before: { x: number; y: number; width: number }) {
+  await expect.poll(async () => {
+    const after = (await control.boundingBox())!
+    return Math.max(Math.abs(after.x - before.x), Math.abs(after.y - before.y), Math.abs(after.width - before.width))
+  }).toBeLessThan(1)
+}
+
+test('nested disclosures hold their position and zoom, keep hidden selections and remember descendants', async ({ page }) => {
+  await page.goto(url)
+  await expectScope(page, 'root')
+  const dut = toggle(page, 'root/dut')
+  const branch = toggle(page, 'root/dut/ddc1')
+  const fir = body(page, 'fir')
+  const history = await page.evaluate(() => window.history.length)
+  const first = (await dut.boundingBox())!
+  await dut.click()
+  await expect(dut).toHaveAccessibleName('Collapse dut')
+  await expectAnchored(dut, first)
+  await expect(page.locator('path[data-wire]')).toHaveCount(14)
+  const second = (await branch.boundingBox())!
+  await branch.press('Enter')
+  await expect(branch).toHaveAttribute('aria-expanded', 'true')
+  await expect(branch).toBeFocused()
+  await expectAnchored(branch, second)
+  await expect(page.locator('path[data-wire]')).toHaveCount(19)
+  await expect(page.locator('[data-node="root/check"]')).not.toBeInViewport()
+  const manual = await viewport(page)
+  const width = () => page.locator('main').evaluate((node) => node.clientWidth)
+  const original = await width()
+  await page.setViewportSize({ width: 1300, height: 820 })
+  await expect.poll(width).toBe(original + 20)
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+  expect(await viewport(page)).toBe(manual)
+  await fit(page)
+  await expect.poll(() => viewport(page)).not.toBe(manual)
+  for (const node of await page.locator('[data-node]').all()) await expect(node).toBeInViewport({ ratio: WHOLE })
+
+  await fir.press('Enter')
+  await expect(fir).toHaveAttribute('aria-current', 'true')
+  await branch.press('Space')
+  await expect(branch).toHaveAttribute('aria-expanded', 'false')
+  await expect(body(page, 'ddc1')).toHaveAccessibleDescription('Contains the selection')
+  await branch.press('Enter')
+  await expect(fir).toHaveAttribute('aria-current', 'true')
+  const before = (await dut.boundingBox())!
+  await dut.click()
+  await expect(body(page, 'dut')).toHaveAccessibleDescription('Contains the selection')
+  await expectAnchored(dut, before)
+  await expect(page.locator('path[data-wire]')).toHaveCount(8)
+  await expect(page.locator('[data-node="root/dut"] [data-port]')).toHaveCount(2)
+  await expect(page.locator('#inspector h2')).toHaveText('fir')
+  await dut.click()
+  await expect(fir).toHaveAttribute('aria-current', 'true')
+  await expect(branch).toHaveAttribute('aria-expanded', 'true')
+  expect(await page.evaluate(() => window.history.length)).toBe(history)
+  await expect(page).toHaveURL(url)
+  await open(page, 'dut').click()
+  await expect(page.locator('[data-scope]')).toHaveAttribute('data-scope', 'root/dut')
+  await expect(fir).toHaveAttribute('aria-current', 'true')
+  await page.goBack()
+  await expect(dut).toHaveAttribute('aria-expanded', 'true')
+  await expect(fir).toHaveAttribute('aria-current', 'true')
+  await page.reload()
+  await expectScope(page, 'root')
+  await expect(dut).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.locator('#inspector h2')).toHaveCount(0)
+})
+
+test('diagram and inspector toggle the same composite once without navigating or changing selection', async ({ page }) => {
+  await page.goto(url)
+  const dut = toggle(page, 'root/dut')
+  const panel = page.getByRole('complementary')
+  await body(page, 'dut').press('Enter')
+  const expand = panel.getByRole('button', { name: 'Expand dut' })
+  const collapse = panel.getByRole('button', { name: 'Collapse dut' })
+  const before = (await dut.boundingBox())!
+  await expand.dblclick()
+  await expect(dut).toHaveAttribute('aria-expanded', 'true')
+  await expectAnchored(dut, before)
+  await collapse.focus()
+  await page.keyboard.down('Enter')
+  await expect(expand).toBeFocused()
+  await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await expect(dut).toHaveAttribute('aria-expanded', 'false')
+  await expectAnchored(dut, before)
+  await dut.dblclick()
+  await expect(collapse).toBeVisible()
+  await expect(body(page, 'dut')).toHaveAttribute('aria-current', 'true')
+  await expect(page).toHaveURL(url)
+  await panel.getByRole('link', { name: 'Open dut' }).click()
+  await expectScope(page, 'root/dut')
+  await expect(panel.locator('.wb-inspector-toggle')).toHaveCount(0)
+})
+
+test('overlapping requests keep both branches and distinguish children with the same name', async ({ page }) => {
+  await page.goto(url)
+  await toggle(page, 'root/dut').click()
+  await expect(toggle(page, 'root/dut/ddc1')).toBeVisible()
+  // Submit both requests and a selection before the first layout can finish.
+  await page.evaluate(() => {
+    for (const name of ['ddc0', 'ddc1']) {
+      document.querySelector<HTMLButtonElement>(`[data-node="root/dut/${name}"] .wb-disclosure`)!.click()
+    }
+    document.querySelector<HTMLButtonElement>('[data-node="root/stim"] .wb-body')!.click()
+  })
+  await expect(body(page, 'root/dut/ddc0/fir')).toBeVisible()
+  await expect(body(page, 'root/dut/ddc1/fir')).toBeVisible()
+  await expect(body(page, 'stim')).toHaveAttribute('aria-current', 'true')
+  await body(page, 'root/dut/ddc0/fir').press('Enter')
+  await expect(page.locator('#inspector')).toContainText('root/dut/ddc0/fir')
+})
+
+test('a disclosure in the outgoing diagram cannot supersede entry into its parent', async ({ page }) => {
+  await page.goto(url)
+  await toggle(page, 'root/dut').click()
+  await expect(toggle(page, 'root/dut/ddc1')).toBeVisible()
+  await page.evaluate(() => {
+    document.querySelector<HTMLAnchorElement>('[data-node="root/dut"] .wb-open')!.click()
+    document.querySelector<HTMLButtonElement>('[data-node="root/dut/ddc1"] .wb-disclosure')!.click()
+  })
+  await expectScope(page, 'root/dut')
+})
+
+test('expanded boundaries, label targets and internal wires remain inspectable', async ({ page }) => {
+  await page.goto(url)
+  await toggle(page, 'root/dut').click()
+  await expect(page.locator('path[data-wire]')).toHaveCount(14)
+  await fit(page)
+  const panel = page.locator('#inspector .wb-inspector')
+  const dot = page.locator('[data-node="root/dut"] [data-port="bands"]')
+  const at = await centre(dot)
+  await page.mouse.click(at.x, at.y)
+  await expect(panel).toHaveAttribute('data-kind', 'port')
+  await expect(panel.locator('h2')).toHaveText('bands')
+  const label = page.locator('[data-label]').filter({ hasText: 'all → [2:4]' })
+  const onLabel = await centre(label)
+  await page.mouse.click(onLabel.x, onLabel.y)
+  await expect(panel).toHaveAttribute('data-kind', 'wire')
+  await expect(page.locator('.wb-selected [data-label]')).toHaveText('all → [2:4]')
+  await toggle(page, 'root/dut').click()
+  await expect(body(page, 'dut')).toHaveAccessibleDescription('Contains the selection')
+  await toggle(page, 'root/dut').click()
+  await expect(page.locator('.wb-selected [data-label]')).toHaveText('all → [2:4]')
+})
+
+test.describe('inline expansion by touch', () => {
+  test.use({ hasTouch: true, viewport: { width: 412, height: 839 } })
+  test('the disclosure and the unscaled inspector work at a narrow fit', async ({ page }) => {
+    await page.goto(url)
+    const dut = toggle(page, 'root/dut')
+    const session = await page.context().newCDPSession(page)
+    const now = Date.now() / 1000
+    const at = await centre(dut)
+    await tap(session, at, now)
+    await expect(dut).toHaveAttribute('aria-expanded', 'true')
+    await tap(session, at, now + 0.15)
+    await expect(dut).toHaveAttribute('aria-expanded', 'true')
+    await tap(session, at, now + 5)
+    await expect(dut).toHaveAttribute('aria-expanded', 'false')
+    const title = await centre(page.locator('[data-node="root/dut"] .wb-title'))
+    await tap(session, title, now + 10)
+    const panel = page.getByRole('complementary')
+    const before = (await dut.boundingBox())!
+    await tap(session, await centre(panel.getByRole('button', { name: 'Expand dut' })), now + 15)
+    await expect(dut).toHaveAttribute('aria-expanded', 'true')
+    await expectAnchored(dut, before)
+    await tap(session, await centre(panel.getByRole('button', { name: 'Collapse dut' })), now + 20)
+    await expect(dut).toHaveAttribute('aria-expanded', 'false')
+    await expectAnchored(dut, before)
+    await expect(panel.locator('h2')).toHaveText('dut')
+  })
 })

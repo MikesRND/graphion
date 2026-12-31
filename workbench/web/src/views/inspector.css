@@ -67,6 +67,14 @@
   cursor: pointer;
 }
 
+.wb-inspector-toggle {
+  margin-left: 8px;
+  background: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.wb-inspector-toggle,
 .wb-inspector-open {
   display: inline-flex;
   align-items: center;
@@ -81,6 +89,7 @@
 }
 
 .wb-inspector-close:hover,
+.wb-inspector-toggle:hover,
 .wb-inspector-open:hover {
   background: #eaf2fa;
 }
