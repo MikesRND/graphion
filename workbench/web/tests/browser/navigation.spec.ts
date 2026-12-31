@@ -50,6 +50,8 @@ test.afterEach(() => {
 async function expectScope(page: Page, path: string, fixture = model) {
   const diagram = page.locator('[data-scope]')
   await expect(diagram).toHaveAttribute('data-scope', path)
+  const definition = block(fixture, 'root').definition.qualname
+  await expect(page).toHaveTitle(`${path.split('/').join(' / ')} · ${definition} · Graphion Workbench`)
   await expect(hierarchy(page).getByRole('listitem')).toHaveText(path.split('/'))
   await expect(hierarchy(page).locator('[aria-current="page"]')).toHaveText(path.split('/').at(-1)!)
   await expect(diagram.locator('[data-kind="block"] .wb-title')).toHaveText(
@@ -84,6 +86,48 @@ test('follow composite links and breadcrumbs in one snapshot, with no link on a 
   await hierarchy(page).getByRole('link', { name: 'root' }).click()
   await expectScope(page, 'root')
   expect(reads).toBe(1)
+})
+
+test('a modified click can open the real scope link in another tab', async ({ page, context }) => {
+  await page.goto(url)
+  const opened = context.waitForEvent('page')
+  await open(page, 'dut').click({ modifiers: ['ControlOrMeta'] })
+  const tab = await opened
+  await expectScope(tab, 'root/dut')
+  await expectScope(page, 'root')
+  await expect(page).toHaveURL(url)
+  await tab.close()
+})
+
+test('one entry per scope change, including a jump up two levels', async ({ page }) => {
+  await page.goto(url)
+  await expectScope(page, 'root')
+  const length = () => page.evaluate(() => history.length)
+  const initial = await length()
+  await open(page, 'dut').click()
+  await open(page, 'ddc1').click()
+  await expectScope(page, 'root/dut/ddc1')
+  await hierarchy(page).getByRole('link', { name: 'root' }).press('Enter')
+  await expectScope(page, 'root')
+  await expect(page).toHaveURL(url + '#root')
+  expect(await length()).toBe(initial + 3)
+  await page.goBack()
+  await expectScope(page, 'root/dut/ddc1')
+  await page.goBack()
+  await expectScope(page, 'root/dut')
+  await page.goForward()
+  await expectScope(page, 'root/dut/ddc1')
+  expect(await length()).toBe(initial + 3)
+})
+
+test('a malformed address replaces just the bad entry and Back still works', async ({ page }) => {
+  await page.goto(url + '#root/dut')
+  await expectScope(page, 'root/dut')
+  await page.goto(url + '#root/%zz')
+  await expectScope(page, 'root')
+  await expect(page).toHaveURL(url + '#root')
+  await page.goBack()
+  await expectScope(page, 'root/dut')
 })
 
 test('Back and Forward restore each manual view and Fit follows the current canvas size', async ({ page }) => {
@@ -176,6 +220,7 @@ for (const action of ['Enter', 'Escape', 'click']) {
     await body(page, 'stim').press('Enter')
     await open(page, 'dut').click()
     await expect(page.getByRole('alert')).toContainText(`${connection.source.path}.missing`)
+    await expect(page.getByRole('button', { name: 'Back to diagram' })).toHaveCount(0)
     await expect(page.getByRole('main')).toBeHidden()
     const current = hierarchy(page).getByRole('button')
     await expect(current).toHaveAttribute('aria-disabled', 'true')
@@ -225,6 +270,7 @@ test('escaped names remain a single breadcrumb and leave room for the link icon'
   await link.click()
   await expect(page).toHaveURL(url + '#root/bank~1left~0right%20%231%20%2520')
   await expect(hierarchy(page).getByRole('listitem')).toHaveText(['root', name])
+  await expect(page).toHaveTitle(`root / ${name} · TimeDomain · Graphion Workbench`)
   const current = hierarchy(page).locator('[aria-current]')
   await expect(current).toBeInViewport({ ratio: 1 })
   await expect(page.locator('[data-kind="block"] .wb-title')).toHaveText('tone')

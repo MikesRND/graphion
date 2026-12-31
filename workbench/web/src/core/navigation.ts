@@ -19,25 +19,33 @@ export function scopeLink(path: string): string | null {
   }
 }
 
-/** Follow recorded children only. A stale link, a leaf or a malformed fragment has no trail. */
-export function scopeTrail(structure: StructureDocument, hash: string): string[] | null {
-  if (!hash) return [ROOT]
-  let path: string
+/** Decode the requested path. The workspace decides whether it can be opened. */
+export function scopePath(hash: string): string | null {
+  if (!hash) return ROOT
   try {
-    path = decodeURIComponent(hash.slice(1))
+    return decodeURIComponent(hash.slice(1))
   } catch {
     return null
   }
-  const [first, ...names] = path.split('/')
-  if (first !== ROOT) return null
+}
+
+/** Registration names escape their own slashes, so each separator starts a child. */
+export function scopeTrail(path: string): string[] {
+  const trail: string[] = []
+  for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) trail.push(path.slice(0, i))
+  trail.push(path)
+  return trail
+}
+
+/** Follow recorded children only. The root alone can be opened even when it is a leaf. */
+export function canOpen(structure: StructureDocument, path: string): boolean {
+  if (path === ROOT) return true
+  if (!path.startsWith(ROOT + '/') || !scopeLink(path)) return false
   const blocks = new Map(structure.description.blocks.map((block) => [block.path, block]))
-  const trail = [ROOT]
   let parent = ROOT
-  for (const name of names) {
-    const child = `${parent}/${name}`
-    if (!blocks.get(parent)?.children.includes(child) || !blocks.get(child)?.children.length) return null
-    trail.push(child)
+  for (const child of scopeTrail(path).slice(1)) {
+    if (!blocks.get(parent)?.children.includes(child) || !blocks.get(child)?.children.length) return false
     parent = child
   }
-  return trail
+  return true
 }

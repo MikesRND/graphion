@@ -4,7 +4,7 @@
 // not this page's, and every message between the two crosses as a copy.
 import { projectScope } from '../../src/core/scene'
 import { readStructure, type StructureDocument } from '../../src/core/structure'
-import { EMPTY_WORKSPACE, reduce, type Intent, type Selection, type Workspace } from '../../src/core/workspace'
+import { EMPTY_WORKSPACE, reduce, visibleAncestor, type Intent, type Selection, type Workspace } from '../../src/core/workspace'
 import type { Drawing } from '../../src/layout/drawing'
 import { elkLayered } from '../../src/layout/elk'
 import { sizeScene } from '../../src/layout/metrics'
@@ -33,7 +33,11 @@ function send(intent: Intent): void {
   const arrived = JSON.parse(JSON.stringify(intent)) as Intent
   intents.push(arrived)
   workspace = reduce(model!, workspace, arrived)
-  view!.select(structuredClone(workspace.selection))
+  showSelection()
+}
+
+function showSelection() {
+  view!.select(structuredClone(workspace.selection), visibleAncestor(model!, workspace))
 }
 
 async function build(data: Drawing): Promise<void> {
@@ -48,7 +52,7 @@ async function build(data: Drawing): Promise<void> {
   const container = hostWindow.document.querySelector<HTMLElement>('#host')!
   view = hostWindow.workbenchViews!.mountDiagram({ window: hostWindow, container }, selectable ? { send } : {})
   view.update(data)
-  view.select(structuredClone(workspace.selection))
+  showSelection()
   frame = next
 }
 
@@ -61,15 +65,19 @@ const harness = {
     model = readStructure(structure)
     workspace = EMPTY_WORKSPACE
     selectable = mode !== 'inert'
-    const scene = projectScope(model, scope)
+    if (scope) workspace = reduce(model, workspace, { type: 'enter', path: scope })
+    const scene = projectScope(model, workspace.scope)
     drawing = await elkLayered()(sizeScene(scene, textMeasure({ window, container: document.body })))
     await build(structuredClone(drawing))
   },
   /** Give the view a drawing of another scope, in the frame it already has. */
   async update(structure: unknown, scope: string): Promise<void> {
-    const scene = projectScope(readStructure(structure), scope)
+    model = readStructure(structure)
+    workspace = reduce(model, workspace, { type: 'enter', path: scope })
+    const scene = projectScope(model, workspace.scope)
     drawing = await elkLayered()(sizeScene(scene, textMeasure({ window, container: document.body })))
     view!.update(structuredClone(drawing))
+    showSelection()
   },
   /** Ask the reducer for a selection, as another view of the same workspace would. */
   select(item: Selection | null): void {

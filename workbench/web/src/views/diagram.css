@@ -41,6 +41,12 @@
     0 0 0 6.5px rgb(11 99 206 / 22%);
 }
 
+/* Trace the inside edge so the keyboard focus ring stays visible outside. */
+.wb-composite.wb-contains-selection {
+  outline: 2px dashed #0b63ce;
+  outline-offset: -2px;
+}
+
 /* React Flow gives a node that cannot be dragged no pointer events. Each control
    in it asks for its own. */
 .wb-body,

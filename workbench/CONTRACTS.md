@@ -105,11 +105,15 @@ The message gives the record's place in its list.
 
 ## Hierarchy navigation
 
-The page reads one structure document per load. The address fragment
-selects a scope within that snapshot. With no fragment the page shows
+The page reads one structure document per load. The workspace holds the
+current scope. The address fragment mirrors its path and the tab title
+shows the breadcrumb names, the model class and Graphion Workbench.
+With no fragment the page shows
 `root`. A link such as `#root/dut/ddc1` follows the recorded children from
 the root. Only a block with children can be opened below the root.
-Malformed fragments, unknown paths and links to leaves return to `#root`.
+Malformed fragments, unknown paths and links to leaves return to `#root`
+by replacing the invalid address. Each new scope opened from the page
+adds one history entry. Reload, Back and Forward read the existing entry.
 
 Links percent-encode each [path component](../docs/reference/introspection.md#root-record)
 after Graphion escapes the registration name. Breadcrumbs show the original
@@ -145,7 +149,7 @@ on the connections to its boundary.
 ## Workspace and inspection
 
 **Provisional.** The workspace is what the reader has chosen to look at.
-It holds a selection and nothing else.
+It holds the scope and the selection for one snapshot.
 
 ```ts
 type Selection =
@@ -153,9 +157,14 @@ type Selection =
   | { kind: 'port'; path: string; port: string }
   | { kind: 'wire'; id: string }
 interface Workspace {
+  scope: string
   selection: Selection | null
 }
-type Intent = { type: 'select'; item: Selection } | { type: 'clear' }
+type Intent =
+  | { type: 'select'; item: Selection }
+  | { type: 'clear' }
+  | { type: 'enter'; path: string }
+  | { type: 'up'; path: string }
 ```
 
 - **A selection names an item of the document.** A block goes by its
@@ -174,6 +183,10 @@ type Intent = { type: 'select'; item: Selection } | { type: 'clear' }
   scope, and opening a scope never changes the selection. The selection
   belongs to the snapshot and is not in the address, so a reload starts
   with nothing selected.
+- **Navigation follows recorded children.** `enter` accepts the root or
+  any reachable composite with an address. `up` accepts only an ancestor
+  of the current scope, including a jump of several levels. A rejected
+  intent leaves the workspace unchanged.
 
 | Action | Result |
 | --- | --- |
@@ -196,8 +209,14 @@ to inspect the scope.
 
 A port is the same item on its block and at the edge of that block's own
 diagram, and is marked in both. A selected wire is drawn over the wires
-that share part of its route and takes the click there. An item that the
-current scope does not draw stays selected and is marked nowhere.
+that share part of its route and takes the click there.
+
+When the selected item is hidden inside a drawn composite, the nearest
+such composite has a dashed outline and an accessible description.
+The composite itself remains unselected. A wire is inside its owner.
+The owner's ports are visible on the owner. If there is no drawn ancestor,
+the diagram has no selection mark. The inspector keeps the selected item
+in all three cases.
 
 Each block and each of the scope's own ports is a tab stop that selects on
 Enter or Space. A composite's body comes before its enter control.
@@ -244,7 +263,10 @@ While an error replaces the workspace, selection and clearing are
 unavailable, including Escape. The current breadcrumb stays focusable
 and is marked unavailable. Below the root, Shift+Tab reaches the nearest
 ancestor link. Opening a working scope restores inspection with the previous
-selection.
+selection. If reading an item failed, Tab reaches **Back to diagram**.
+It restores the existing diagram and selection and focuses the current
+breadcrumb without reloading or changing history. This also works at the
+root. A failure to load the model or draw a scope has no such action.
 
 Values use the model's own notation.
 
@@ -313,17 +335,19 @@ interface DiagramOptions {
   send?: (intent: Intent) => void
 }
 interface DiagramView extends View<Drawing> {
-  select(selection: Selection | null): void
+  select(selection: Selection | null, ancestor?: string | null): void
 }
 ```
 
 - `linkTo` turns composite paths into links for a single snapshot. It
   answers `null` for a path that has no address, and that block gets no
   link. A host that omits it gets a diagram without navigation.
-- `send` receives the reader's [intents](#workspace-and-inspection). A host
-  that omits it gets a diagram that only shows its drawing. Nothing in it
-  can be selected.
-- `select` marks the selected item or nothing. The selection arrives
+- `send` receives the reader's [intents](#workspace-and-inspection).
+  With both options, a normal press on a composite link requests `enter`.
+  Modified clicks follow the browser's link behaviour. Without `send`,
+  links still work and selection is unavailable.
+- `select` marks the selected item or, when it is hidden, the supplied
+  ancestor path. With neither it clears the marks. The selection arrives
   beside the drawing and not in it, so marking an item changes no geometry
   and leaves the reader's pan and zoom alone.
 

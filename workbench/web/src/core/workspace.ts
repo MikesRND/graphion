@@ -1,6 +1,7 @@
 // The workspace is what a reader has chosen to look at. The core is its only writer:
 // views send intents as plain data, and the reducer answers each with the next state.
-import { wireConnection } from './scene'
+import { canOpen, scopeTrail } from './navigation'
+import { ROOT, wireConnection } from './scene'
 import { isRecord, type StructureDocument } from './structure'
 
 /**
@@ -13,13 +14,18 @@ export type Selection =
   { kind: 'block'; path: string } | { kind: 'port'; path: string; port: string } | { kind: 'wire'; id: string }
 
 export interface Workspace {
+  scope: string
   selection: Selection | null
 }
 
 /** What a view asks for. The reducer decides whether it happens. */
-export type Intent = { type: 'select'; item: Selection } | { type: 'clear' }
+export type Intent =
+  | { type: 'select'; item: Selection }
+  | { type: 'clear' }
+  | { type: 'enter'; path: string }
+  | { type: 'up'; path: string }
 
-export const EMPTY_WORKSPACE: Workspace = { selection: null }
+export const EMPTY_WORKSPACE: Workspace = { scope: ROOT, selection: null }
 
 /**
  * The item an intent names, rebuilt from its own values. An intent comes from a
@@ -51,11 +57,39 @@ export function reduce(structure: StructureDocument, state: Workspace, intent: I
   // Read the type from the value that arrived, not from what its sender promised.
   const request: unknown = intent
   if (!isRecord(request)) return state
-  if (request.type === 'clear') return state.selection ? { selection: null } : state
+  if (request.type === 'enter' || request.type === 'up') {
+    const { path } = request
+    if (typeof path !== 'string' || path === state.scope) return state
+    if (request.type === 'up' && !state.scope.startsWith(path + '/')) return state
+    return canOpen(structure, path) ? { ...state, scope: path } : state
+  }
+  if (request.type === 'clear') return state.selection ? { ...state, selection: null } : state
   if (request.type !== 'select') return state
   const selection = named(structure, request.item)
   if (!selection || sameItem(selection, state.selection)) return state
-  return { selection }
+  return { ...state, selection }
+}
+
+/**
+ * Only direct children are drawn as blocks. A wire lives inside its owner,
+ * whereas a block and its ports are visible in the parent's drawing.
+ */
+export function visibleAncestor(structure: StructureDocument, { scope, selection }: Workspace): string | null {
+  if (!selection) return null
+  let path: string
+  if (selection.kind === 'wire') {
+    const index = wireConnection(structure, selection.id)
+    if (index === null) return null
+    path = structure.description.connections[index]!.owner
+  } else {
+    path = selection.path
+  }
+  const trail = scopeTrail(path)
+  const index = trail.indexOf(scope)
+  if (index < 0) return null
+  const child = trail[index + 1]
+  if (!child || (child === path && selection.kind !== 'wire')) return null
+  return child
 }
 
 /** Whether two selections name the same item. */

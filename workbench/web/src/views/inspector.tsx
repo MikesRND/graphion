@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client'
 import './inspector.css'
 import type { Fact, Inspection } from '../core/inspection'
 import { sameItem, type Intent, type Selection } from '../core/workspace'
-import { singleClick } from './activation'
+import { scopeClick, singleClick } from './activation'
 import type { View, ViewHost } from './host'
 
 export interface InspectorOptions {
@@ -103,12 +103,12 @@ function Inspector({ host, inspection, focusTitle, send, linkTo }: InspectorProp
               </svg>
             </button>
           </header>
-          {href && (
+          {href && inspection.composite && (
             <a
               className="wb-inspector-open"
               href={href}
               aria-label={`Open ${inspection.title}`}
-              onClick={singleClick()}
+              onClick={scopeClick(send, { type: 'enter', path: inspection.composite })}
             >
               Open
               <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">

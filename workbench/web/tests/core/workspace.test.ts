@@ -4,6 +4,7 @@ import {
   EMPTY_WORKSPACE,
   reduce,
   sameItem,
+  visibleAncestor,
   type Intent,
   type Selection,
   type Workspace,
@@ -49,6 +50,38 @@ function items(structure: StructureDocument): Selection[] {
 }
 
 describe('reduce', () => {
+  test('enter and up preserve selection, while selecting and clearing preserve scope', () => {
+    const item: Selection = { kind: 'port', path: 'root/dut', port: 'bands' }
+    const branch = 'root/dut/ddc1'
+    expect(exchange(read('ddc'), [
+      { type: 'select', item },
+      { type: 'enter', path: 'root/dut' },
+      { type: 'enter', path: branch },
+      { type: 'clear' },
+      { type: 'select', item },
+      { type: 'up', path: 'root' },
+    ])).toStrictEqual([
+      { scope: 'root', selection: item },
+      { scope: 'root/dut', selection: item },
+      { scope: branch, selection: item },
+      { scope: branch, selection: null },
+      { scope: branch, selection: item },
+      { scope: 'root', selection: item },
+    ])
+  })
+
+  test('only a reachable composite can open, and up must name an ancestor', () => {
+    const structure = frozen(read('ddc'))
+    const state = frozen<Workspace>({ scope: 'root/dut/ddc1', selection: null })
+    for (const path of ['root/dut/ddc0', 'root/du', 'root/dut/ddc1', 'root/dut/ddc1/tune']) {
+      expect(reduce(structure, state, { type: 'up', path })).toBe(state)
+    }
+    for (const path of ['root/missing', 'root/stim', 'root/dut/ddc1']) {
+      expect(reduce(structure, state, { type: 'enter', path })).toBe(state)
+    }
+    expect(reduce(structure, state, { type: 'enter', path: 'root/dut/ddc0' }).scope).toBe('root/dut/ddc0')
+  })
+
   test.each(FIXTURES)('%s: every block, port and wire can be selected by a copied message', (name) => {
     const structure = read(name)
     const all = items(structure)
@@ -57,7 +90,7 @@ describe('reduce', () => {
       structure,
       all.map((item) => ({ type: 'select', item })),
     )
-    expect(states).toStrictEqual(all.map((selection) => ({ selection })))
+    expect(states).toStrictEqual(all.map((selection) => ({ scope: 'root', selection })))
   })
 
   test('a conversation of copies selects, replaces and clears', () => {
@@ -73,12 +106,12 @@ describe('reduce', () => {
       { type: 'clear' },
     ])
     expect(states).toStrictEqual([
-      { selection: tune },
-      { selection: bands },
-      { selection: bands },
-      { selection: wire },
-      { selection: null },
-      { selection: null },
+      { scope: 'root', selection: tune },
+      { scope: 'root', selection: bands },
+      { scope: 'root', selection: bands },
+      { scope: 'root', selection: wire },
+      { scope: 'root', selection: null },
+      { scope: 'root', selection: null },
     ])
   })
 
@@ -87,7 +120,7 @@ describe('reduce', () => {
     const item = { kind: 'port', path: 'root/dut', port: 'bands', drawnAt: { x: 4 }, path2: 'root' }
     const intent = { type: 'select', item, sender: 'diagram' } as unknown as Intent
     const state = reduce(structure, EMPTY_WORKSPACE, intent)
-    expect(state).toStrictEqual({ selection: { kind: 'port', path: 'root/dut', port: 'bands' } })
+    expect(state).toStrictEqual({ scope: 'root', selection: { kind: 'port', path: 'root/dut', port: 'bands' } })
     expect(state.selection).not.toBe(item)
     item.path = 'root/stim'
     item.port = 'y'
@@ -96,17 +129,18 @@ describe('reduce', () => {
 
   test('the reducer changes neither the document nor the state it was given', () => {
     const structure = frozen(read('ddc'))
-    const state = frozen<Workspace>({ selection: { kind: 'block', path: 'root/dut' } })
+    const state = frozen<Workspace>({ scope: 'root', selection: { kind: 'block', path: 'root/dut' } })
     expect(reduce(structure, state, { type: 'select', item: { kind: 'wire', id: 'wire-0' } })).toStrictEqual({
+      scope: 'root',
       selection: { kind: 'wire', id: 'wire-0' },
     })
-    expect(reduce(structure, state, { type: 'clear' })).toStrictEqual({ selection: null })
-    expect(state).toStrictEqual({ selection: { kind: 'block', path: 'root/dut' } })
+    expect(reduce(structure, state, { type: 'clear' })).toStrictEqual({ scope: 'root', selection: null })
+    expect(state).toStrictEqual({ scope: 'root', selection: { kind: 'block', path: 'root/dut' } })
   })
 
   test('an intent that changes nothing answers with the very state it was given', () => {
     const structure = read('ddc')
-    const state: Workspace = { selection: { kind: 'block', path: 'root/dut' } }
+    const state: Workspace = { scope: 'root', selection: { kind: 'block', path: 'root/dut' } }
     expect(reduce(structure, state, copy({ type: 'select', item: { kind: 'block', path: 'root/dut' } }))).toBe(state)
     expect(reduce(structure, EMPTY_WORKSPACE, { type: 'clear' })).toBe(EMPTY_WORKSPACE)
   })
@@ -129,11 +163,13 @@ describe('reduce', () => {
     ['a path in place of an item', { type: 'select', item: 'root/dut' }],
     ['a list in place of an item', { type: 'select', item: [{ kind: 'block', path: 'root/dut' }] }],
     ['a select with no item', { type: 'select' }],
-    ['an intent of an unknown type', { type: 'enter', item: { kind: 'block', path: 'root/dut' } }],
+    ['an enter intent without a path', { type: 'enter', item: { kind: 'block', path: 'root/dut' } }],
+    ['a non-string path', { type: 'enter', path: ['root/dut'] }],
+    ['an intent of an unknown type', { type: 'jump', path: 'root/dut' }],
     ['no intent at all', null],
   ])('%s leaves the selection as it was', (_, intent) => {
     const structure = read('ddc')
-    const state: Workspace = { selection: { kind: 'block', path: 'root/stim' } }
+    const state: Workspace = { scope: 'root', selection: { kind: 'block', path: 'root/stim' } }
     // Cast to Intent: a view in another window can send anything, whatever the type says.
     expect(reduce(structure, state, intent as Intent)).toBe(state)
     expect(reduce(structure, EMPTY_WORKSPACE, intent as Intent)).toBe(EMPTY_WORKSPACE)
@@ -141,7 +177,38 @@ describe('reduce', () => {
 
   test('the last connection of the document is still a wire', () => {
     const item: Selection = { kind: 'wire', id: `wire-${connections - 1}` }
-    expect(reduce(read('ddc'), EMPTY_WORKSPACE, { type: 'select', item })).toStrictEqual({ selection: item })
+    expect(reduce(read('ddc'), EMPTY_WORKSPACE, { type: 'select', item })).toStrictEqual({ scope: 'root', selection: item })
+  })
+})
+
+describe('visibleAncestor', () => {
+  const model = read('ddc')
+  const dut = 'root/dut'
+  const branch = 'root/dut/ddc1'
+  const mark = (scope: string, selection: Selection | null) => visibleAncestor(model, { scope, selection })
+
+  test('a block, port or wire inside a branch follows the visible ancestor', () => {
+    const inside = items(model).filter((item) =>
+      item.kind === 'wire'
+        ? model.description.connections[Number(item.id.slice(5))]!.owner === branch
+        : item.path.startsWith(branch + '/'),
+    )
+    expect(new Set(inside.map((item) => item.kind))).toEqual(new Set(['block', 'port', 'wire']))
+    for (const item of inside) {
+      expect(mark('root', item)).toBe(dut)
+      expect(mark(dut, item)).toBe(branch)
+      expect(mark(branch, item)).toBeNull()
+      expect(mark('root/dut/ddc0', item)).toBeNull()
+    }
+  })
+
+  test('a scope, its own ports and items drawn directly need no ancestor mark', () => {
+    const port: Selection = { kind: 'port', path: dut, port: 'bands' }
+    for (const scope of ['root', dut]) {
+      expect(mark(scope, null)).toBeNull()
+      expect(mark(scope, port)).toBeNull()
+      expect(mark(scope, { kind: 'block', path: dut })).toBeNull()
+    }
   })
 })
 
