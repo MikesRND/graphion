@@ -322,7 +322,7 @@ button.wb-port-name.wb-selected {
 
 .wb-wire.wb-selected path[data-wire] {
   stroke: #0b63ce;
-  stroke-width: 2.5;
+  stroke-width: 3.5;
 }
 
 .wb-wire.wb-selected circle {
@@ -333,4 +333,34 @@ button.wb-port-name.wb-selected {
   fill: #eef5fd;
   stroke: #0b63ce;
   stroke-width: 1.5;
+}
+
+/* Keep the blue selection distinct from the upstream path across boundaries. */
+.wb-wire.wb-traced path[data-wire] {
+  stroke: #00776b;
+  stroke-width: 2.5;
+}
+
+.wb-wire.wb-traced circle {
+  fill: #00776b;
+}
+
+.wb-wire.wb-traced .wb-label rect {
+  stroke: #00776b;
+  fill: #e0f5ef;
+}
+
+.wb-node.wb-traced,
+.wb-port-name.wb-traced {
+  color: #005e54;
+  background: #d9f3ed;
+}
+
+.wb-node.wb-traced {
+  box-shadow: inset 0 0 0 2px #00776b;
+}
+
+.wb-diagram .wb-port-name.wb-traced + .react-flow__handle.wb-port,
+.wb-diagram .wb-node.wb-traced .wb-port {
+  background: #00776b;
 }

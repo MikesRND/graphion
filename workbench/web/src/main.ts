@@ -5,6 +5,7 @@ import { inspect, type Inspection } from './core/inspection'
 import { scopeHref, scopeLink, scopePath, scopeTrail } from './core/navigation'
 import { blockName, projectScope, ROOT } from './core/scene'
 import { readStructure, StructureError } from './core/structure'
+import { trace } from './core/trace'
 import { drawnBlock, EMPTY_WORKSPACE, reduce, visibleAncestor, type Intent, type Workspace } from './core/workspace'
 import { scopeDrawings, type Drawing } from './layout/drawing'
 import { elkLayered } from './layout/elk'
@@ -97,6 +98,30 @@ async function open(): Promise<void> {
     current.removeAttribute('aria-disabled')
     current.focus()
   }
+  function navigate(next: Workspace, reveal?: string) {
+    // Back, Forward and pasted links already have an entry and use readAddress.
+    window.history.pushState(null, '', scopeHref(next.scope))
+    workspace = next
+    void drawScope(undefined, reveal).catch(report)
+  }
+  function revealHop(id: string) {
+    // Trust only hops of the current selection, never a path from the view.
+    const hop = facts?.trace?.flatMap((chain) => chain.hops).find((candidate) => candidate.id === id)
+    if (!hop || views.hidden || drawnScope !== workspace.scope) return
+    if (diagram.reveal(id)) return
+    // A name with ill-formed Unicode cannot be entered. Open its nearest
+    // addressable ancestor and expose the remaining levels in place.
+    const trail = scopeTrail(hop.owner)
+    const parent = trail.findLastIndex((path) => scopeLink(path) !== null)
+    let next = reduce(structure, workspace, { type: 'enter', path: trail[parent]! })
+    const expand = trail.slice(parent + 1)
+    for (const path of expand) next = reduce(structure, next, { type: 'expand', path })
+    if (next.scope !== workspace.scope) navigate(next, id)
+    else if (next !== workspace) {
+      pendingExpansion = next
+      void drawScope(expand[0], id).catch(report)
+    }
+  }
   function send(intent: Intent) {
     const toggle = intent.type === 'expand' || intent.type === 'collapse'
     // A button in the outgoing scope cannot anchor a new one.
@@ -105,11 +130,7 @@ async function open(): Promise<void> {
     const next = reduce(structure, base, intent)
     if (next === base) return
     if (next.scope !== workspace.scope) {
-      // Only a new navigation adds history. Back, Forward and pasted links
-      // already have an entry and go through readAddress below.
-      window.history.pushState(null, '', scopeHref(next.scope))
-      workspace = next
-      void drawScope().catch(report)
+      navigate(next)
       return
     }
     // Selection and Clear are unavailable while an error replaces the views.
@@ -122,7 +143,8 @@ async function open(): Promise<void> {
     try {
       // Read the facts before anything changes, so that a record nobody can read
       // leaves the workspace and every view as they were.
-      facts = next.selection && inspect(structure, next.selection)
+      const item = next.selection && inspect(structure, next.selection)
+      facts = item && { ...item, trace: trace(structure, item.selection) }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       // An unreadable item leaves a working drawing and the last good facts.
@@ -140,11 +162,11 @@ async function open(): Promise<void> {
     showSelection()
   }
   const diagram = mountDiagram(host, { linkTo: scopeLink, send })
-  const inspector = mountInspector(panel, { linkTo: scopeLink, send })
+  const inspector = mountInspector(panel, { linkTo: scopeLink, send, revealHop })
   // The selection belongs to the snapshot, not to a scope. It goes to the views
   // beside the drawing, and navigation leaves it alone.
   function showSelection() {
-    diagram.select(workspace.selection, visibleAncestor(structure, workspace))
+    diagram.select(workspace.selection, visibleAncestor(structure, workspace), facts?.trace)
     const { scope, expanded } = workspace
     const path = facts?.composite
     if (facts && path === scope) inspector.update({ ...facts, composite: null })
@@ -176,8 +198,9 @@ async function open(): Promise<void> {
     return drawScope()
   }
 
-  async function drawScope(anchor?: string) {
+  async function drawScope(anchor?: string, reveal?: string) {
     if (!anchor) pendingExpansion = undefined
+    const selection = workspace.selection
     const trail = scopeTrail(workspace.scope)
     document.title = `${trail.map(blockName).join(' / ')} · ${definition} · Graphion Workbench`
     let drawing: Drawing | undefined
@@ -204,6 +227,7 @@ async function open(): Promise<void> {
     }
     diagram.update(drawing, anchor)
     showSelection()
+    if (reveal && selection === workspace.selection) diagram.reveal(reveal)
   }
 
   // A later scope that cannot open says why in the page, as the first one does.

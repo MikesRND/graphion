@@ -31,10 +31,11 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import './diagram.css'
+import type { TraceChain } from '../core/trace'
 import { sameItem, type Intent, type Selection } from '../core/workspace'
 import type { Drawing, DrawnNode, DrawnWire, GraphPort } from '../layout/drawing'
 import { BLOCK, FONTS, LABEL } from '../layout/metrics'
-import { panToShow, showsNode, type Viewport } from '../layout/viewport'
+import { panToShow, panToWire, showsNode, type Viewport } from '../layout/viewport'
 import { scopeClick, singleClick } from './activation'
 import type { View, ViewHost } from './host'
 import { wirePath } from './path'
@@ -49,11 +50,29 @@ interface Interaction {
   scope: string
   selection: Selection | null
   ancestor: string | null
+  traced: ReadonlySet<string>
   /** Absent in a diagram that only shows a drawing. Nothing in it can then be selected. */
   send: ((intent: Intent) => void) | undefined
 }
 
-const InteractionContext = createContext<Interaction>({ scope: '', selection: null, ancestor: null, send: undefined })
+const InteractionContext = createContext<Interaction>({
+  scope: '', selection: null, ancestor: null, traced: new Set(), send: undefined,
+})
+
+// Port names can contain punctuation. A pair stays distinct from a wire id.
+const portKey = (path: string, port: string) => JSON.stringify([path, port])
+
+function traceMarks(chains: TraceChain[]): Set<string> {
+  const marked = new Set<string>()
+  for (const { start, hops } of chains) {
+    marked.add(portKey(start.path, start.port))
+    for (const { id, source } of hops) {
+      marked.add(id)
+      marked.add(portKey(source.path, source.port))
+    }
+  }
+  return marked
+}
 
 type DiagramNode = Node<{ node: DrawnNode; name: string; href: string | null }, 'node'>
 type DiagramWire = Edge<{ wire: DrawnWire }, 'wire'>
@@ -124,14 +143,15 @@ const METRICS = {
 // No control in a node takes part in panning: a drag that starts on one moves the
 // diagram, and the library withholds the click that would otherwise follow the drag.
 function NodeBox({ data: { node, name, href } }: NodeProps<DiagramNode>) {
-  const { scope, selection, ancestor, send } = useContext(InteractionContext)
+  const { scope, selection, ancestor, traced, send } = useContext(InteractionContext)
   const reveal = useReveal(node)
   // A node that is not a block stands for one of the scope's own ports.
   const item: Selection =
     node.kind === 'block' ? { kind: 'block', path: node.id } : { kind: 'port', path: scope, port: node.title }
   const selected = sameItem(selection, item)
   const contains = node.composite && node.id === ancestor
-  const mark = selected ? ' wb-selected' : contains ? ' wb-contains-selection' : ''
+  const upstream = item.kind === 'port' && traced.has(portKey(item.path, item.port))
+  const mark = selected ? ' wb-selected' : contains ? ' wb-contains-selection' : upstream ? ' wb-traced' : ''
   return (
     <div
       className={`wb-node wb-${node.kind}${node.composite ? ' wb-composite' : ''}${mark}`}
@@ -148,7 +168,7 @@ function NodeBox({ data: { node, name, href } }: NodeProps<DiagramNode>) {
           aria-label={item.kind === 'block' ? `Inspect ${name}` : `Inspect port ${item.path}.${item.port}`}
           // A selected item is the current one of its diagram. It is no toggle: pressing it again keeps it.
           aria-current={selected}
-          aria-description={contains ? 'Contains the selection' : undefined}
+          aria-description={contains ? 'Contains the selection' : upstream && !selected ? 'On the upstream trace' : undefined}
           onClick={singleClick(() => send({ type: 'select', item }))}
           onFocus={reveal}
         />
@@ -199,10 +219,12 @@ function NodeBox({ data: { node, name, href } }: NodeProps<DiagramNode>) {
 // The name and the dot beside it are one target. Ports are not tab stops: a block's
 // ports are listed in the inspector, where the keyboard reaches each of them.
 function PortName({ path, port }: { path: string; port: GraphPort }) {
-  const { selection, send } = useContext(InteractionContext)
+  const { selection, traced, send } = useContext(InteractionContext)
   const item: Selection = { kind: 'port', path, port: port.name }
   const selected = sameItem(selection, item)
-  const className = `wb-port-name wb-${port.side}${selected ? ' wb-selected' : ''}`
+  const upstream = traced.has(portKey(path, port.name))
+  const mark = selected ? ' wb-selected' : upstream ? ' wb-traced' : ''
+  const className = `wb-port-name wb-${port.side}${mark}`
   if (!send) {
     return (
       <span className={className} style={{ top: port.y }}>
@@ -218,6 +240,7 @@ function PortName({ path, port }: { path: string; port: GraphPort }) {
       style={{ top: port.y }}
       aria-label={`Inspect port ${path}.${port.name}`}
       aria-current={selected}
+      aria-description={upstream && !selected ? 'On the upstream trace' : undefined}
       onClick={singleClick(() => send({ type: 'select', item }))}
     >
       {port.name}
@@ -255,15 +278,16 @@ function OpenLink({ node, name, href, reveal }: OpenLinkProps) {
 // The route comes from the layout. React Flow's own endpoint estimate is not used.
 // Wires carry no arrowheads: a signal always leaves a right edge and enters a left edge.
 function WirePath({ data }: EdgeProps<DiagramWire>) {
-  const { selection, send } = useContext(InteractionContext)
+  const { selection, traced, send } = useContext(InteractionContext)
   if (!data) return null
   const { wire } = data
   const { label } = wire
   const item: Selection = { kind: 'wire', id: wire.id }
   const selected = sameItem(selection, item)
+  const upstream = traced.has(wire.id)
   const route = wirePath(wire.points)
   return (
-    <g className={`wb-wire${selected ? ' wb-selected' : ''}`}>
+    <g className={`wb-wire${selected ? ' wb-selected' : upstream ? ' wb-traced' : ''}`}>
       <path
         d={route}
         data-wire={wire.id}
@@ -291,7 +315,7 @@ function WirePath({ data }: EdgeProps<DiagramWire>) {
           <svg
             className="wb-wire-hit"
             data-hit={wire.id}
-            style={{ zIndex: selected ? 1 : 0 }}
+            style={{ zIndex: selected ? 2 : upstream ? 1 : 0 }}
             onClick={singleClick(() => send({ type: 'select', item }))}
           >
             <path d={route} />
@@ -306,14 +330,16 @@ function WirePath({ data }: EdgeProps<DiagramWire>) {
 const nodeTypes = { node: NodeBox }
 const edgeTypes = { wire: WirePath }
 
-interface DiagramProps extends Omit<Interaction, 'scope'> {
+interface DiagramProps extends Omit<Interaction, 'scope' | 'traced'> {
   host: ViewHost
   drawing: Drawing
+  chains: TraceChain[]
+  reveal: { wire: DrawnWire } | undefined
   anchor: string | undefined
   navigation: Navigation | undefined
 }
 
-function Diagram({ host, drawing, anchor, navigation, selection, ancestor, send }: DiagramProps) {
+function Diagram({ host, drawing, anchor, navigation, selection, ancestor, chains, reveal, send }: DiagramProps) {
   const [flow, setFlow] = useState<ReactFlowInstance<DiagramNode, DiagramWire> | null>(null)
   const [fit, setFit] = useState(() => fitDrawing(drawing, host.container))
   // A remembered view is the reader's choice until it would show an empty canvas, as
@@ -368,6 +394,24 @@ function Diagram({ host, drawing, anchor, navigation, selection, ancestor, send 
     void flow.setViewport(fit)
   }, [drawing, fit, flow, host])
 
+  // Each press is a fresh request, even if the reader panned away from this
+  // same hop. Subsequent selection updates and resizes never replay it.
+  useEffect(() => {
+    if (!flow || !reveal) return
+    const { width, height, left, bottom } = frame(host.container)
+    const clear = { x: left, y: 0, width: width - left, height: height - bottom }
+    const shown = panToWire(reveal.wire, flow.getViewport(), clear, RING)
+    if (shown) {
+      following.current = false
+      void flow.setViewport(shown)
+    }
+    // A brief emphasis identifies the requested hop even if no pan was needed.
+    const route = host.container.querySelector(`[data-wire="${host.window.CSS.escape(reveal.wire.id)}"]`)
+    if (!host.window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      route?.animate([{ strokeWidth: '6px', offset: 0 }], { duration: 650 })
+    }
+  }, [flow, host, reveal])
+
   const nodes = useMemo(() => {
     // Different open branches may have children with the same local name.
     const counts = new Map<string, number>()
@@ -390,6 +434,7 @@ function Diagram({ host, drawing, anchor, navigation, selection, ancestor, send 
   // Wires from one port share their first stretch, and the last one drawn covers the
   // others there. The selected wire goes on top so its mark shows from end to end.
   const raised = selection?.kind === 'wire' ? selection.id : null
+  const traced = useMemo(() => traceMarks(chains), [chains])
   const edges = useMemo(
     () =>
       drawing.wires.map((wire): DiagramWire => ({
@@ -399,16 +444,16 @@ function Diagram({ host, drawing, anchor, navigation, selection, ancestor, send 
         sourceHandle: wire.source.port,
         target: wire.destination.node,
         targetHandle: wire.destination.port,
-        zIndex: wire.id === raised ? 1 : 0,
+        zIndex: wire.id === raised ? 2 : traced.has(wire.id) ? 1 : 0,
         data: { wire },
       })),
-    [drawing, raised],
+    [drawing, raised, traced],
   )
   // The selection reaches nodes and wires beside the geometry, not through it, so a
   // new selection leaves every position and the reader's pan and zoom alone.
   const interaction = useMemo(
-    () => ({ scope: drawing.scope, selection, ancestor, send }),
-    [drawing.scope, selection, ancestor, send],
+    () => ({ scope: drawing.scope, selection, ancestor, traced, send }),
+    [drawing.scope, selection, ancestor, traced, send],
   )
 
   return (
@@ -499,7 +544,9 @@ export interface DiagramView extends View<Drawing> {
    * Mark the selected item or its nearest drawn ancestor if supplied.
    * Geometry, pan and zoom stay as they are.
    */
-  select(selection: Selection | null, ancestor?: string | null): void
+  select(selection: Selection | null, ancestor?: string | null, chains?: TraceChain[]): void
+  /** Reveal a drawn wire without selecting it. Return false for an absent wire. */
+  reveal(id: string): boolean
 }
 
 export function mountDiagram(host: ViewHost, { linkTo, send }: DiagramOptions = {}): DiagramView {
@@ -509,6 +556,8 @@ export function mountDiagram(host: ViewHost, { linkTo, send }: DiagramOptions = 
   let anchor: string | undefined
   let selection: Selection | null = null
   let ancestor: string | null = null
+  let chains: TraceChain[] = []
+  let reveal: DiagramProps['reveal']
   const render = () => {
     if (!drawing) return
     // Each scope initializes React Flow with its own viewport and node geometry.
@@ -521,20 +570,32 @@ export function mountDiagram(host: ViewHost, { linkTo, send }: DiagramOptions = 
         navigation={navigation}
         selection={selection}
         ancestor={ancestor}
+        chains={chains}
+        reveal={reveal}
         send={send}
       />,
     )
   }
   return {
     update: (next, path) => {
+      reveal = undefined
       drawing = next
       anchor = path
       render()
     },
-    select: (next, containing = null) => {
+    select: (next, containing = null, upstream = []) => {
+      reveal = undefined
       selection = next
       ancestor = containing
+      chains = upstream
       render()
+    },
+    reveal(id) {
+      const wire = drawing?.wires.find((wire) => wire.id === id)
+      if (!wire) return false
+      reveal = { wire }
+      render()
+      return true
     },
     destroy: () => root.unmount(),
   }

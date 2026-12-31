@@ -73,7 +73,7 @@ function shown(page: Page): Promise<Shown> {
     title: panel.querySelector('h2')!.textContent,
     subtitle: panel.querySelector('header p')!.textContent,
     open: panel.querySelector('a')?.getAttribute('href') ?? null,
-    groups: [...panel.querySelectorAll('section')].map((section) => ({
+    groups: [...panel.querySelectorAll('.wb-facts')].map((section) => ({
       title: section.querySelector('h3')!.textContent,
       facts: [...section.querySelectorAll('.wb-fact')].map((row) => ({
         label: row.querySelector('dt')!.textContent,
@@ -468,7 +468,7 @@ test('the keyboard selects a block, then reaches its ports and their connections
   await expect(inspector(page).getByRole('heading', { level: 2 })).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(inspector(page).getByRole('button', { name: 'Clear the selection' })).toBeFocused()
-  await inspector(page).getByRole('button', { name: 'root/stim.y' }).press('Enter')
+  await inspector(page).getByRole('button', { name: 'From root/stim.y', exact: true }).press('Enter')
   await expect(inspector(page).getByRole('heading', { level: 2 })).toHaveText('stim.y → scope_in.x')
   await expect(inspector(page).getByRole('heading', { level: 2 })).toBeFocused()
   await expect(page.locator('.wb-wire.wb-selected')).toHaveCount(1)
@@ -737,16 +737,19 @@ test.describe('by touch', () => {
       await port(page, 'root/dut', 'bands').click()
       await expect(subtitle(page)).toHaveText('Output of dut')
       const open = action === 'Open'
-      // Scrolling the old row over the new action exercises an inspector-only double tap.
-      const at = open ? { x: 43, y: 562 } : { x: 195, y: 716 }
       const row = inspector(page).getByRole('button', { name: open ? 'Block root/dut' : 'To root/scope0.x' })
+      const next = open
+        ? inspector(page).getByRole('link', { name: 'Open dut' })
+        : inspector(page).getByRole('button', { name: 'Source root/dut.bands' })
+      // The trace affects the height of the panel. Measure where the next
+      // action lands, then scroll the old row over that exact point.
+      await row.press('Enter')
+      const at = await centre(next)
+      await port(page, 'root/dut', 'bands').press('Enter')
       const centreY = (await centre(row)).y
       await inspector(page).evaluate((element, amount) => {
         element.scrollTop = amount
       }, centreY - at.y)
-      const next = open
-        ? inspector(page).getByRole('link', { name: 'Open dut' })
-        : inspector(page).getByRole('button', { name: 'Source root/dut.bands' })
       await doubleTap(page, at, next)
       await expect(inspector(page).locator('h2')).toHaveText(open ? 'dut' : 'dut.bands → scope0.x')
       await expect(page).toHaveURL(url)
@@ -800,10 +803,12 @@ test.describe('in a foreign frame', () => {
     await expect(body(frame, 'dut')).toHaveAttribute('aria-current', 'true')
     await port(frame, 'root/dut', 'bands').click()
     await expect(port(frame, 'root/dut', 'bands')).toHaveAttribute('aria-current', 'true')
+    await expect(frame.locator('.wb-traced')).toHaveCount(0)
     await expect(body(frame, 'dut')).toHaveAttribute('aria-current', 'false')
     const at = await onWire(frame, 'wire-0')
     await page.mouse.click(at.x, at.y)
     await expect(frame.locator('.wb-wire.wb-selected path[data-wire]')).toHaveAttribute('data-wire', 'wire-0')
+    await expect(port(frame, 'root/stim', 'y')).toContainClass('wb-traced')
     // Exactly the names, as plain values that survived a copy into the parent page.
     expect(await page.evaluate(() => window.harness.intents())).toEqual([
       { type: 'select', item: { kind: 'block', path: 'root/dut' } },

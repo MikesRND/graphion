@@ -1,6 +1,6 @@
 // Where a drawing sits in its container. The diagram view asks these questions of a
 // remembered pan and zoom, and they need no browser to answer.
-import type { Drawing } from './drawing'
+import type { Drawing, DrawnWire } from './drawing'
 
 /** A pan and zoom: the container position of the drawing's origin, and its scale. */
 export interface Viewport {
@@ -51,4 +51,22 @@ export function panToShow(node: Area, viewport: Viewport, area: Area, margin: nu
   const dy = shift(node.y, node.height, viewport.y, area.y, area.height)
   if (dx === 0 && dy === 0) return null
   return { x: viewport.x + dx, y: viewport.y + dy, zoom: viewport.zoom }
+}
+
+/** Show the complete route and its label, or the upstream end if the route cannot fit. */
+export function panToWire(wire: DrawnWire, viewport: Viewport, area: Area, margin: number): Viewport | null {
+  const xs = wire.points.map((point) => point.x)
+  const ys = wire.points.map((point) => point.y)
+  if (wire.label) {
+    const { x, y, width, height } = wire.label
+    xs.push(x, x + width)
+    ys.push(y, y + height)
+  }
+  const x = Math.min(...xs)
+  const y = Math.min(...ys)
+  const width = Math.max(...xs) - x
+  const height = Math.max(...ys) - y
+  const tooLarge = width * viewport.zoom > area.width || height * viewport.zoom > area.height
+  const target = tooLarge ? { ...wire.points[0]!, width: 0, height: 0 } : { x, y, width, height }
+  return panToShow(target, viewport, area, margin)
 }

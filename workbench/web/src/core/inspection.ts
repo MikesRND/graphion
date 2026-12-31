@@ -3,6 +3,7 @@
 import { dtypeText, integerText, rangeText, rateText, rowsText, shapeText, typeText, valueText } from './notation'
 import { blockName, wireConnection, wireId } from './scene'
 import type { BlockRecord, Declaration, Endpoint, StructureDocument, Unresolved } from './structure'
+import type { TraceChain } from './trace'
 import type { Selection } from './workspace'
 
 export interface Fact {
@@ -28,6 +29,8 @@ export interface Inspection {
   composite: string | null
   /** Present when this composite can be toggled in the diagram. */
   expanded?: boolean
+  /** The page supplies the same upstream chains to both views. */
+  trace?: TraceChain[]
   /** Only groups that have facts, in reading order. */
   groups: FactGroup[]
 }

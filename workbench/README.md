@@ -67,6 +67,9 @@ automatically with signal flow from left to right.
 - Each wire is one recorded connection. A range such as `[2:4]` selects
   source rows. An arrow shows placement at the destination, as in
   `all → [2:4]` or `[0:2] → [2:4]`.
+- Select a port or wire to see its **Upstream trace**. The selection stays
+  blue. Teal marks the visible path back to the source. Click a step in
+  the inspector to reveal the connection without changing the selection.
 - Drag anywhere in the diagram to pan and scroll to zoom. The page
   remembers each scope's pan and zoom while you explore. The lower left
   Fit button makes the current scope follow the window size again. The
@@ -85,6 +88,21 @@ now ends in `#root/dut/ddc1`. Reloading opens that scope fitted to the page.
 The link works while the server is running. Pass `--port PORT` for a fixed
 port and `--no-browser` to open the address yourself, for example through
 a forwarded port.
+
+## Trace a signal
+
+At the DDC root, select the input `x` of `scope1`. Read the trace from
+top to bottom. The whole input comes from rows `[2:4]` of `dut.bands`,
+which come from the whole `y` output of `ddc1`. Its producer is `fir.y`.
+The trace stops there. The filter's input carries a different signal.
+
+Choose the `fir.y` step to see the wire. If that wire is already drawn,
+the diagram pans as needed at the current zoom. Otherwise the page opens
+the block that owns it. Back returns to the previous scope.
+
+Select `dut.bands` to see all three contributing paths. Select a wire to
+follow just the rows it carries. A wire that reads from two producers shows
+two paths, with the rows given separately at each step.
 
 ## Open your own model
 
@@ -144,8 +162,10 @@ uv run --locked just workbench-check
 `just check` covers the Python side, including the exporter and the server.
 `just workbench-check` covers the page. It needs the packages from
 `just workbench-sync` and an installed Google Chrome. It exports the examples
-to `workbench/web/tests/fixtures`, type-checks the TypeScript, runs the
-headless tests under Node, builds the page and then drives Chrome.
+and two test models to `workbench/web/tests/fixtures`, type-checks the
+TypeScript, runs the headless tests under Node, builds the page and then
+drives Chrome. The extra models check an external input and a wire that
+spans two producers. They are only available to the tests.
 
 ## Work on the page
 
@@ -153,7 +173,7 @@ The page's source is in `workbench/web`.
 
 | Directory | Holds |
 | --- | --- |
-| `src/core` | Structure types, the projection of a scope into a scene, the [workspace](CONTRACTS.md#workspace-and-inspection) reducer and the inspector's facts. No browser API. |
+| `src/core` | Structure types, scene projection, the [workspace](CONTRACTS.md#workspace-and-inspection) reducer, inspection facts and [backward tracing](CONTRACTS.md#backward-tracing). No browser API. |
 | `src/layout` | Sizing rules and the ELK Layered adapter. No browser API. |
 | `src/views` | The [view host](CONTRACTS.md#view-host), the React Flow diagram and the inspector. |
 | `tests/core` | Tests that run under Node without a DOM. |

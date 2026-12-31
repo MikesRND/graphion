@@ -6,12 +6,11 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
-from examples.blocks import MultiChannelDDC
-from examples.ddc.ddc_tb import ADC_RATE
 from examples.ddc.ddc_tb import Testbench as DdcTestbench
 from graphion import Array, Block, Ctx, In, Out, Param, SetupError, resolve_sources, walk_blocks
 from graphion.dsp.blocks import FirDecimate
 from graphion.dsp.streams import stream_ctx
+from tests.workbench_fixtures import extra_models
 from workbench import structure_document
 from workbench.__main__ import example_models, main
 
@@ -24,20 +23,6 @@ EXAMPLES = {
     "ber-bpsk-viewer": (9, 1, 4096, 1_000_000),
     "ber-qpsk-viewer": (9, 1, 4096, 2_000_000),
 }
-
-
-def extra_models():
-    class Crossing(Block):
-        x: Array = In(2, 256, dtype=np.complex128)
-
-    ctx = Ctx(rate=ADC_RATE, n=4096, channels=2)
-    standalone = MultiChannelDDC()
-    standalone.setup(ctx)
-    crossing = DdcTestbench()
-    reader = crossing.child("reader", Crossing())
-    crossing.connect(crossing.dut, "bands", reader, "x", channels=slice(1, 3))
-    crossing.setup(ctx)
-    return {"standalone": standalone, "crossing": crossing}
 
 
 @pytest.fixture(scope="module")

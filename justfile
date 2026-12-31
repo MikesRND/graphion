@@ -75,6 +75,7 @@ workbench-build:
 # Check the Workbench page against documents exported from the examples.
 workbench-check:
     uv run --locked python -m workbench --export workbench/web/tests/fixtures
+    uv run --locked python -m tests.workbench_fixtures
     npm --prefix workbench/web run check
 
 # Run the pre-merge checks and build the distributions, as CI does.
