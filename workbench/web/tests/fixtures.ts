@@ -18,6 +18,7 @@ export interface RawStructure {
       definition: { qualname: string }
       children: string[]
       declarations: { name: string; kind: string }[]
+      storage: Record<string, string> | null
     }[]
     connections: {
       owner: string
@@ -27,7 +28,7 @@ export interface RawStructure {
   }
 }
 
-type ReviewFixture = 'names' | 'middle-band' | 'bank-1' | 'bank-5' | 'bank-8'
+type ReviewFixture = 'names' | 'middle-band' | 'bank-1' | 'bank-2' | 'bank-5' | 'bank-8'
 
 export function loadFixture(name: (typeof TRACE_FIXTURES)[number] | ReviewFixture): RawStructure {
   const file = `${DIRECTORY}${name}.json`

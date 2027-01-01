@@ -45,6 +45,8 @@ export interface GraphWire {
   id: string
   source: GraphEnd
   destination: GraphEnd
+  /** True when this wire contributes to an assembled output. */
+  assembly: boolean
   /** The channel rows the wire selects or fills, or null when it carries whole ports. */
   label: GraphLabel | null
 }
@@ -87,6 +89,8 @@ export interface Drawing {
   height: number
   nodes: DrawnNode[]
   wires: DrawnWire[]
+  /** One bar at the final join of each visible multi-contributor output. */
+  assemblies: (Point & { path: string; port: string })[]
 }
 
 /**

@@ -1,7 +1,7 @@
 // Automatic layout with ELK Layered: signal flow runs left to right, blocks keep the
 // order the script gave them and every wire is routed in horizontal and vertical runs.
 import ELK, { type ElkExtendedEdge, type ElkNode } from 'elkjs/lib/elk.bundled.js'
-import type { Drawing, GraphEnd, LayoutEngine, LayoutGraph, Point, SizedNode } from './drawing'
+import type { Drawing, DrawnWire, GraphEnd, GraphWire, LayoutEngine, LayoutGraph, Point, SizedNode } from './drawing'
 import { BLOCK } from './metrics'
 
 /** One rule set for every model. No option here may name a block or a model. */
@@ -42,12 +42,55 @@ function route(edge: ElkExtendedEdge): Point[] {
   return [section.startPoint, ...(section.bendPoints ?? []), section.endPoint].map(({ x, y }) => ({ x, y }))
 }
 
+/** Group only recorded contributions, in connection order, within their own scope. */
+function assemblies<T extends GraphWire>(wires: T[]): T[][] {
+  const groups = new Map<string, T[]>()
+  for (const wire of wires) {
+    if (!wire.assembly) continue
+    const port = portId(wire.destination)
+    const group = groups.get(port)
+    if (group) group.push(wire)
+    else groups.set(port, [wire])
+  }
+  return [...groups.values()].filter((group) => group.length > 1)
+}
+
+/** ELK may report a join on any one of the routes passing through it. */
+function onRoute(point: Point, { points }: DrawnWire): boolean {
+  const between = (value: number, a: number, b: number) => value >= Math.min(a, b) - 0.5 && value <= Math.max(a, b) + 0.5
+  for (let i = 1; i < points.length; i++) {
+    const from = points[i - 1]!
+    const to = points[i]!
+    if (between(point.x, from.x, to.x) && between(point.y, from.y, to.y)) return true
+  }
+  return false
+}
+
+// Keep a writer's genuine fan-out dot. Earlier joins on the incoming trunk
+// are plain T junctions. Only the join shared by every route gets a bar.
+function assemblyJoin(group: DrawnWire[]): Point {
+  let join: Point | undefined
+  for (const wire of group) {
+    wire.junctions = wire.junctions.filter((point) => {
+      if (!group.some((other) => other !== wire && onRoute(point, other))) return true
+      if (!join && group.every((other) => onRoute(point, other))) join = point
+      return false
+    })
+  }
+  if (!join) throw new Error(`No common join for assembled output ${portId(group[0]!.destination)}.`)
+  return join
+}
+
 /** Each edge goes in the graph that owns it, including edges to the container's ports. */
 function contents(graph: LayoutGraph): Pick<ElkNode, 'children' | 'edges'> {
+  // One Brandes–Köpf pass. Prefer the first recorded contribution to each
+  // assembled output, independently of any readers outside this scope.
+  const first = new Set(assemblies(graph.wires).map((group) => group[0]!))
   return {
     children: graph.nodes.map(buildNode),
     edges: graph.wires.map((wire) => ({
       id: wire.id,
+      ...(first.has(wire) && { layoutOptions: { 'elk.layered.priority.straightness': '10' } }),
       sources: [portId(wire.source)],
       targets: [portId(wire.destination)],
       labels: wire.label
@@ -119,17 +162,21 @@ function collect(graph: LayoutGraph, parent: ElkNode, drawing: Drawing, x: numbe
     drawing.nodes.push({ ...node, ...position, width: box.width!, height: box.height!, expanded: true, ports })
     collect(contents, box, drawing, position.x, position.y)
   }
-  for (const wire of graph.wires) {
+  const wires = graph.wires.map((wire): DrawnWire => {
     const edge = routed.get(wire.id)
     if (!edge) throw new Error(`ELK returned no route for ${wire.id}.`)
     const label = edge.labels?.[0]
-    drawing.wires.push({
+    return {
       ...wire,
       points: route(edge).map(offset),
       junctions: (edge.junctionPoints ?? []).map(offset),
       label: wire.label && { ...wire.label, x: x + (label?.x ?? 0), y: y + (label?.y ?? 0) },
-    })
+    }
+  })
+  for (const group of assemblies(wires)) {
+    drawing.assemblies.push({ path: graph.scope, port: group[0]!.destination.port, ...assemblyJoin(group) })
   }
+  drawing.wires.push(...wires)
 }
 
 /** Lay out with ELK on the caller's thread. */
@@ -139,7 +186,7 @@ export function elkLayered(): LayoutEngine {
     const input: ElkNode = { id: 'scope', layoutOptions: OPTIONS, ...contents(graph) }
     const output = await elk.layout(input)
     const drawing: Drawing = {
-      scope: graph.scope, width: output.width ?? 0, height: output.height ?? 0, nodes: [], wires: [],
+      scope: graph.scope, width: output.width ?? 0, height: output.height ?? 0, nodes: [], wires: [], assemblies: [],
     }
     collect(graph, output, drawing, 0, 0)
     return drawing

@@ -63,7 +63,7 @@ class MiddleBand(Block):
 
 
 def review_models():
-    for count in (1, 5, 8):
+    for count in (1, 2, 5, 8):
         model = Block()
         model.child("bank", Bank(count=count, mixed=count == 8))
         model.setup(Ctx(rate=1024, n=64, channels=count))

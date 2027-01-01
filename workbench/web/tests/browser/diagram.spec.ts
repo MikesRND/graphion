@@ -61,9 +61,9 @@ test('inside dut the labels show where each whole source goes on bands', async (
   const drawn = await settled(page, structure, { scope: 'root/dut', expanded: [] })
   const carried = Object.fromEntries(drawn.wires.map((wire) => [wire.id, wire]))
   expect(drawn.labels.map(({ wire, text }) => [carried[wire]!.source[0], text])).toEqual([
-    ['root/dut/ddc0', 'all → [0:2]'],
-    ['root/dut/ddc1', 'all → [2:4]'],
-    ['root/dut/ddc2', 'all → [4:6]'],
+    ['root/dut/ddc0', '→ [0:2]'],
+    ['root/dut/ddc1', '→ [2:4]'],
+    ['root/dut/ddc2', '→ [4:6]'],
   ])
 })
 

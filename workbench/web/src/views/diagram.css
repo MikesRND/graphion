@@ -345,6 +345,47 @@ button.wb-port-name.wb-selected {
   stroke: rgb(36 95 146 / 14%);
 }
 
+.wb-assembly {
+  position: absolute;
+  z-index: 3;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #3f5f7d;
+}
+
+.wb-assembly::before {
+  content: '';
+  width: 6px;
+  height: 18px;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+button.wb-assembly {
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+button.wb-assembly:hover {
+  background: rgb(36 95 146 / 14%);
+}
+
+.wb-assembly.wb-selected {
+  color: #0b63ce;
+}
+
+.wb-assembly.wb-traced {
+  color: #00776b;
+}
+
 .wb-wire.wb-selected path[data-wire] {
   stroke: #0b63ce;
   stroke-width: 3.5;

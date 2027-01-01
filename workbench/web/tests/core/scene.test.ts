@@ -22,13 +22,46 @@ describe('projectScope', () => {
       }
       expect(scene.inputs).toEqual(portNames(raw, scope, 'In'))
       expect(scene.outputs).toEqual(portNames(raw, scope, 'Out'))
+      // Only a ranged placement on the scope's own assembled output is an assembly.
+      const assembly = ({ path, port, channels }: (typeof raw.description.connections)[number]['destination']) =>
+        path === scope && channels !== null && block(raw, scope).storage?.[port] === 'assembled_output'
       expect(scene.wires).toEqual(
         raw.description.connections.flatMap(({ owner, source, destination }, index) =>
-          owner === scope ? [{ id: `wire-${index}`, source, destination }] : [],
+          owner === scope ? [{ id: `wire-${index}`, source, destination, assembly: assembly(destination) }] : [],
         ),
       )
     },
   )
+
+  test('assembly follows the recorded role and rows, whatever fills the output', () => {
+    const inside = projectScope(read('ddc'), 'root/dut')
+    expect(inside.wires.map((wire) => [wire.destination.port, wire.assembly])).toEqual([
+      ['x', false],
+      ['x', false],
+      ['x', false],
+      ['bands', true],
+      ['bands', true],
+      ['bands', true],
+    ])
+    // Reading rows of that output from outside selects. It assembles nothing.
+    expect(projectScope(read('ddc')).wires.some((wire) => wire.assembly)).toBe(false)
+    // A branch forwards one whole output, which has another role and no rows.
+    expect(projectScope(read('ddc'), 'root/dut/ddc1').wires.some((wire) => wire.assembly)).toBe(false)
+
+    const one = read('ddc')
+    const dut = one.description.blocks.find((record) => record.path === 'root/dut')!
+    const [kept, ...dropped] = one.description.connections.filter(
+      (connection) => connection.owner === 'root/dut' && connection.destination.port === 'bands',
+    )
+    one.description.connections = one.description.connections.filter((connection) => !dropped.includes(connection))
+    expect(projectScope(one, 'root/dut').wires.filter((wire) => wire.assembly).map((wire) => wire.id)).toEqual([
+      `wire-${one.description.connections.indexOf(kept!)}`,
+    ])
+    dut.storage = { ...dut.storage, bands: 'forwarded_output' }
+    expect(projectScope(one, 'root/dut').wires.some((wire) => wire.assembly)).toBe(false)
+    dut.storage = null
+    expect(projectScope(one, 'root/dut').wires.some((wire) => wire.assembly)).toBe(false)
+  })
 
   test('the root scope is the default', () => {
     expect(projectScope(read('ddc'))).toEqual(projectScope(read('ddc'), ROOT))

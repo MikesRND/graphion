@@ -142,6 +142,46 @@ test('bands shows three producers while selecting one contribution traces only i
   await tracedWires(page)
 })
 
+test('a drag from the assembly bar pans without selecting a port', async ({ page }) => {
+  await page.goto(url + '#root/dut')
+  const bar = page.getByRole('button', { name: 'Inspect assembled output root/dut.bands' })
+  await bar.hover()
+  const before = await transform(page)
+  const box = (await bar.boundingBox())!
+  await page.mouse.down()
+  await page.mouse.move(box.x + 40, box.y + 32, { steps: 4 })
+  await page.mouse.up()
+  await expect.poll(() => transform(page)).not.toBe(before)
+  await expect(page.locator('.wb-selected')).toHaveCount(0)
+  await bar.dblclick()
+  await expect(bar).toHaveAttribute('aria-current', 'true')
+})
+
+test('the assembly bar inspects its port and each label inspects just its own wire', async ({ page }) => {
+  await page.goto(url)
+  const bar = page.getByRole('button', { name: 'Inspect assembled output root/dut.bands' })
+  await expect(port(page, 'dut.bands')).toBeVisible()
+  await expect(bar).toHaveCount(0)
+  await toggle(page, 'Expand dut').click()
+  await expect(bar).toBeAttached()
+  await fit(page)
+  for (const scope of ['root', 'root/dut']) {
+    await expect(visibleScope(page)).toHaveAttribute('data-scope', scope)
+    await expect(page.locator('.wb-wire circle').first()).toBeVisible()
+    for (const id of [11, 12, 13]) {
+      await bar.click()
+      await expect(port(page, 'dut.bands')).toHaveAttribute('aria-current', 'true')
+      await expect(panel(page).locator('ol')).toHaveCount(3)
+      await tracedWires(page, 11, 12, 13)
+      await page.locator(`[data-hit="wire-${id}"] rect`).click()
+      await expect(bar).toHaveAttribute('aria-current', 'false')
+      await expect(wire(page, id).locator('..')).toContainClass('wb-selected')
+      await expect(panel(page).locator('ol')).toHaveCount(1)
+    }
+    if (scope === 'root') await page.getByRole('link', { name: 'Open dut' }).click()
+  }
+})
+
 test('a standalone input ends the trace without inventing a producer', async ({ page }) => {
   await page.route('**/structure.json', (route) => route.fulfill({ json: loadFixture('standalone') }))
   await page.goto(url)
