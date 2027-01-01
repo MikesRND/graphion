@@ -5,7 +5,7 @@ import { expect, test } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { loadFixture } from '../fixtures'
-import { expectDrawn, read, readabilityProblems, settled } from './geometry'
+import { expectDrawn, read, readabilityProblems, settled, wiresAt } from './geometry'
 import { TOPOLOGIES, workbenchUrl } from './launchers'
 
 /** Beside the other browser results, which Playwright clears at the start of a run. */
@@ -105,3 +105,67 @@ test('distinct registration names stay on one line throughout navigation', async
   await expect(page.locator('#inspector h2')).toBeVisible()
   expect(await page.locator('#inspector h2').textContent()).toBe(name)
 })
+
+for (const view of ['expanded', 'entered'] as const) {
+  test(`chained bank ${view}: the four-way join is marked once`, async ({ page }) => {
+    const structure = loadFixture('chained-bank')
+    await page.route('**/structure.json', (route) => route.fulfill({ json: structure }))
+    const bank = 'root/bank'
+    const scene = view === 'expanded' ? { scope: 'root', expanded: [bank] } : { scope: bank, expanded: [] }
+    await page.goto(workbenchUrl('ddc') + '#' + scene.scope)
+    if (view === 'expanded') {
+      const toggle = page.locator(`[data-node="${bank}"] .wb-disclosure`)
+      await toggle.click()
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      await page.getByRole('button', { name: 'Fit view' }).click()
+    }
+    await page.mouse.move(0, 0)
+    const drawn = await settled(page, structure, scene)
+    expectDrawn(drawn, structure, scene)
+    expect(readabilityProblems(drawn, structure, scene)).toEqual([])
+    // Ignore fan-out dots. Only the expanded view has a dot where three writers meet before the bar.
+    const joins = drawn.wires.flatMap((wire) => wire.junctions)
+      .map((dot) => wiresAt(drawn, dot).filter((w) => w.destination[1] === 'bands'))
+      .filter((routes) => routes.length > 1)
+    expect(joins.map((routes) => routes.map((wire) => wire.source[0]).sort()))
+      .toEqual(view === 'expanded' ? [[bank + '/w0', bank + '/w1', bank + '/w3']] : [])
+    mkdirSync(REVIEW, { recursive: true })
+    await page.screenshot({ path: `${REVIEW}chained-bank-${view}.png` })
+  })
+}
+
+for (const fixture of ['bank-1', 'bank-5', 'bank-8', 'middle-band'] as const) {
+  test(`${fixture}: the assembly stays clear and selection follows the recorded rows`, async ({ page }) => {
+    const structure = loadFixture(fixture)
+    await page.route('**/structure.json', (route) => route.fulfill({ json: structure }))
+    const path = fixture === 'middle-band' ? DUT : 'root/bank'
+    await page.goto(workbenchUrl('ddc'))
+    const toggle = page.locator(`[data-node="${path}"] .wb-disclosure`)
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    await page.getByRole('button', { name: 'Fit view' }).click()
+    await page.mouse.move(0, 0)
+    const scene = { scope: 'root', expanded: [path] }
+    const drawn = await settled(page, structure, scene)
+    expectDrawn(drawn, structure, scene)
+    expect(readabilityProblems(drawn, structure, scene)).toEqual([])
+    mkdirSync(REVIEW, { recursive: true })
+    await page.screenshot({ path: REVIEW + fixture + '.png' })
+    if (fixture === 'bank-1') return
+    const bar = page.getByRole('button', { name: `Inspect assembled output ${path}.bands` })
+    await bar.click()
+    await expect(bar).toHaveAttribute('aria-current', 'true')
+    const trace = page.getByRole('region', { name: 'Upstream trace' })
+    await expect(trace.locator('ol')).toHaveCount(fixture === 'middle-band' ? 3 : Number(fixture.slice(5)))
+    if (fixture === 'middle-band') {
+      await page.getByRole('button', { name: 'Inspect port root/scope1.x', exact: true }).click()
+      await expect(trace.locator('ol')).toHaveCount(1)
+      await expect(trace).toContainText('root/dut/ddc1.y')
+      await expect(page.locator('.wb-wire.wb-traced [data-label]')).toHaveCount(2)
+      expect((await page.locator('.wb-wire.wb-traced [data-label]').allTextContents()).sort())
+        .toEqual(['[2:4]', '→ [2:4]'])
+    }
+    await page.mouse.move(0, 0)
+    await page.screenshot({ path: REVIEW + fixture + '-selected.png' })
+  })
+}

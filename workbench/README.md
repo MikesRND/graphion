@@ -66,7 +66,13 @@ automatically with signal flow from left to right.
   breadcrumb.
 - Each wire is one recorded connection. A range such as `[2:4]` selects
   source rows. An arrow shows placement at the destination, as in
-  `all → [2:4]` or `[0:2] → [2:4]`.
+  `→ [2:4]` for a whole source or `[0:2] → [2:4]` for selected rows.
+  A vertical bar marks the final join of two or more contributions to
+  an output. Earlier joins form a plain T or, where four arms meet,
+  a dot. Dots also mark fan-out. Wires crossing without a dot or bar
+  are unrelated. Click the bar to inspect that output,
+  or a label to inspect one wire. Follow the row ranges through the bar
+  even when a different pair of wires lines up.
 - Select a port or wire to see its **Upstream trace**. The selection stays
   blue. Teal marks the visible path back to the source. Click a step in
   the inspector to reveal the connection without changing the selection.

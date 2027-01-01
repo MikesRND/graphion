@@ -106,6 +106,7 @@ export function sizeScene(scene: Scene, measure: TextMeasure, nested = false): L
       id: wire.id,
       source: end('input', wire.source),
       destination: end('output', wire.destination),
+      assembly: wire.assembly,
       label: text
         ? { text, width: Math.ceil(measure(text, FONTS.label)) + 2 * LABEL.padding, height: LABEL.height }
         : null,

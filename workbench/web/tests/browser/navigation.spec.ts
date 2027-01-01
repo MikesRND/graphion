@@ -73,7 +73,7 @@ test('follow composite links and breadcrumbs in one snapshot, with no link on a 
   await expect(hierarchy(page).locator('[aria-current]')).toBeFocused()
   await expect(page.locator('[data-kind="input"] .wb-title')).toHaveText('x')
   await expect(page.locator('[data-kind="output"] .wb-title')).toHaveText('bands')
-  await expect(page.locator('[data-label]')).toHaveText(['all → [0:2]', 'all → [2:4]', 'all → [4:6]'])
+  await expect(page.locator('[data-label]')).toHaveText(['→ [0:2]', '→ [2:4]', '→ [4:6]'])
   await expect(page.locator('[data-node] a')).toHaveCount(3)
 
   await open(page, 'ddc1').press('Enter')
@@ -349,13 +349,16 @@ async function zoomToMaximum(page: Page) {
 }
 
 test('Tab brings a composite that was panned out of sight into view before Enter opens it', async ({ page }) => {
+  // At maximum zoom the window must fit one branch but not two. This keeps
+  // the next branch out of view regardless of the output port's alignment.
+  await page.setViewportSize({ width: 1280, height: 400 })
   await page.goto(url + '#root/dut')
   await expectScope(page, 'root/dut')
   await zoomToMaximum(page)
-  for (let drag = 0; drag < 2; drag++) {
-    await page.mouse.move(640, 700)
+  for (let drag = 0; drag < 4; drag++) {
+    await page.mouse.move(640, 350)
     await page.mouse.down()
-    await page.mouse.move(640, 100, { steps: 5 })
+    await page.mouse.move(640, 80, { steps: 5 })
     await page.mouse.up()
   }
   const blocks = page.locator('[data-kind="block"]')
@@ -367,7 +370,6 @@ test('Tab brings a composite that was panned out of sight into view before Enter
   await page.keyboard.press('Shift+Tab')
   await expect(body(page, 'port root/dut.bands')).toBeFocused()
   await expect(page.locator('[data-kind="output"]')).toBeInViewport({ ratio: 1 })
-  // The output sits beside the middle block, so showing it left the top of that block cut off.
   await page.keyboard.press('Shift+Tab')
   await page.keyboard.press('Shift+Tab')
   await expect(page.getByRole('button', { name: 'Expand ddc2' })).toBeFocused()
@@ -791,15 +793,15 @@ test('expanded boundaries, label targets and internal wires remain inspectable',
   await page.mouse.click(at.x, at.y)
   await expect(panel).toHaveAttribute('data-kind', 'port')
   await expect(panel.locator('h2')).toHaveText('bands')
-  const label = page.locator('[data-label]').filter({ hasText: 'all → [2:4]' })
+  const label = page.locator('[data-label]').filter({ hasText: '→ [2:4]' })
   const onLabel = await centre(label)
   await page.mouse.click(onLabel.x, onLabel.y)
   await expect(panel).toHaveAttribute('data-kind', 'wire')
-  await expect(page.locator('.wb-selected [data-label]')).toHaveText('all → [2:4]')
+  await expect(page.locator('.wb-selected [data-label]')).toHaveText('→ [2:4]')
   await toggle(page, 'root/dut').click()
   await expect(body(page, 'dut')).toHaveAccessibleDescription('Contains the selection')
   await toggle(page, 'root/dut').click()
-  await expect(page.locator('.wb-selected [data-label]')).toHaveText('all → [2:4]')
+  await expect(page.locator('.wb-selected [data-label]')).toHaveText('→ [2:4]')
 })
 
 test.describe('inline expansion by touch', () => {

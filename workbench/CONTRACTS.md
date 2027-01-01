@@ -209,6 +209,7 @@ type Intent =
 | Click or tap a port's name or dot | Selects the port |
 | Click or tap one of the scope's own ports at the edge of the diagram | Selects that port of the scope's block |
 | Click or tap a wire or its label | Selects the connection |
+| Click or tap an assembly bar | Selects the output port filled by those contributions |
 | Click or tap the empty canvas, press Escape, or use the inspector's clear button | Clears the selection |
 
 A drag on the diagram pans wherever it starts and selects nothing. For
@@ -420,6 +421,7 @@ the top left.
 | `width`, `height` | Extent of the drawing |
 | `nodes` | The scope's own inputs, its children in registration order, then its own outputs. Each expanded block is followed by its children recursively. |
 | `wires` | Connections of expanded composites and the current scope, in recording order within each owner |
+| `assemblies` | One bar per visible output with multiple contributions, with its centre `x`, `y` and the output's original `path`, `port` |
 
 When the root has no children, the drawing contains just the root block.
 Its title is the path `root` and its subtitle is the class name. Its ports
@@ -434,17 +436,33 @@ order. An expanded node has `expanded: true`. All node positions, routes,
 junctions and labels use the drawing's coordinates, even inside a composite.
 
 A wire has an `id`, a `source` and a `destination` that each name a node and a
-port, the `points` of its route from port to port, the `junctions` where it
-leaves a run shared with another wire of the same port, and a `label` or
+port, an `assembly` flag for contributions, the `points` of its route from
+port to port, the `junctions` drawn as dots, and a `label` or
 `null`. The wire id uses the connection's zero-based index in the full
 document and stays the same across scopes. The scene retains both ends'
 channel bounds until layout measures the label. A drawn label carries its
 text, position and size.
 
 A bare range such as `[2:4]` selects rows at the source. A range at the
-destination always follows an arrow, as in `all → [2:4]` for a whole
+destination always follows an arrow, as in `→ [2:4]` for a whole
 source or `[0:2] → [2:4]` for a selection. A connection between whole
-ports has no label.
+ports has no label. The wire inspector lists the ranges at both ends.
+
+A contribution places a source in recorded rows of its owner's
+`assembled_output`. In the expanded or entered scope, a single vertical
+bar marks the final join shared by every route contributing to that port.
+The bar stands alone even when four arms meet there. At earlier joins,
+three arms form a plain T and four arms meet at a dot. Unrelated wires
+cross without a dot. A single contribution has no join and no bar.
+Fan-out keeps its dot, including where a writer also supplies a reader.
+Pressing the bar shows all the output's upstream paths. Pressing a
+contribution or its label selects that wire alone.
+
+The layout prefers to keep the first recorded contribution straight.
+This is a placement preference. A straight line through the output can
+connect different ranges visually, for example when only the middle band
+has a reader. The range labels and upstream trace show which rows reach
+that reader. Each scope uses the same rule regardless of its readers.
 
 The diagram draws exactly this geometry. It lets the reader pan, zoom,
 fit and select, and offers no way to move a block or to add, change or
@@ -485,7 +503,7 @@ names a model, a block or a class.
   that meet there on either side.
 - **A range label sits on its own wire.** The wire enters one end of the
   label and leaves the other on a straight run. No other wire passes under
-  the label. It overlaps no block, name, control, port, junction or other
+  the label. It overlaps no block, name, control, port, junction, bar or other
   label.
 - **Blocks and wires stay apart.** Two blocks overlap only when one is an
   expanded composite that frames the other. A wire runs inside the composite
@@ -494,7 +512,7 @@ names a model, a block or a class.
 
 The browser checks hold every scene below to these rules in the served page,
 in a window of 1360 by 768 pixels after Fit. They read the drawn extent of
-every name, control, label, port, junction and wire from the page and compare
+every name, control, label, port, junction, bar and wire from the page and compare
 the range labels with the document's own ranges.
 
 | Scenes | Shown |

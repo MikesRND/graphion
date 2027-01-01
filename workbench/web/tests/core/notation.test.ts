@@ -64,7 +64,7 @@ describe('dimensions and shapes', () => {
     expect(rangeText(rows(2, 4))).toBe('[2:4]')
     expect(rowsText(null, null)).toBeNull()
     expect(rowsText(rows(2, 4), null)).toBe('[2:4]')
-    expect(rowsText(null, rows(2, 4))).toBe('all → [2:4]')
+    expect(rowsText(null, rows(2, 4))).toBe('→ [2:4]')
     expect(rowsText(rows(0, 2), rows(2, 4))).toBe('[0:2] → [2:4]')
     expect(
       rangeText({ start: C, stop: { kind: 'expression', operator: 'multiply', left: constant(2), right: C } }),

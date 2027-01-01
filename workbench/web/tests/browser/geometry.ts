@@ -22,6 +22,7 @@ export interface Drawn {
   /** Screen pixels per layout unit. */
   zoom: number
   controls: Box
+  bars: Box[]
   nodes: (Box & { id: string; kind: string; expanded: boolean })[]
   ports: (Point & { node: string; port: string })[]
   wires: {
@@ -75,6 +76,7 @@ export function read(frame: Frame): Promise<Drawn> {
       viewport: { width: innerWidth, height: innerHeight },
       area: box(document.querySelector('.wb-diagram')!),
       zoom: new DOMMatrixReadOnly(getComputedStyle(view).transform).a,
+      bars: [...document.querySelectorAll('.wb-assembly')].map(box),
       controls: box(document.querySelector('.react-flow__controls')!),
       nodes: [...document.querySelectorAll<HTMLElement>('[data-node]')].map((element) => ({
         id: element.dataset.node!,
@@ -159,14 +161,15 @@ function rangeLabel(source: unknown, destination: unknown): string | null {
     return `[${start.value}:${stop.value}]`
   }
   const placed = rows(destination)
-  return placed ? `${rows(source) ?? 'all'} → ${placed}` : rows(source)
+  const selected = rows(source)
+  return placed ? [selected, '→', placed].filter(Boolean).join(' ') : selected
 }
 
-export function expectVisible({ area, controls, nodes, labels, texts, wires }: Drawn) {
+export function expectVisible({ area, controls, nodes, labels, texts, wires, bars }: Drawn) {
   const inView = ({ x, y }: Point) =>
     x >= area.x && y >= area.y && x <= area.x + area.width && y <= area.y + area.height
   expect(nodes.length).toBeGreaterThan(0)
-  for (const box of [...nodes, ...labels, ...texts]) {
+  for (const box of [...nodes, ...labels, ...texts, ...bars]) {
     const right = box.x + box.width
     const bottom = box.y + box.height
     expect(inView(box) && inView({ x: right, y: bottom }), JSON.stringify(box)).toBe(true)
@@ -218,6 +221,13 @@ export async function settled(page: Page, structure: RawStructure, scene: Scene 
     expect(drawn.nodes).toEqual(earlier.nodes)
   }).toPass({ timeout: 10_000 })
   return drawn
+}
+
+/** Rounded bends pass close to the original junction. Sample the actual SVG paths. */
+export function wiresAt(drawn: Drawn, mark: Box) {
+  const x = mark.x + mark.width / 2
+  const y = mark.y + mark.height / 2
+  return drawn.wires.filter((wire) => wire.samples.some((p) => Math.hypot(p.x - x, p.y - y) < 3 * drawn.zoom))
 }
 
 /**
@@ -295,6 +305,34 @@ export function expectDrawn(drawn: Drawn, structure: RawStructure, scene: Scene 
     }
   }
 
+  const groups = new Map<string, Drawn['wires']>()
+  const records = new Map(connections.map((connection) => [connection.id, connection]))
+  for (const wire of drawn.wires) {
+    const { owner, destination: { path, port, channels } } = records.get(wire.id)!
+    if (owner !== path || channels === null || block(structure, path).storage?.[port] !== 'assembled_output') continue
+    const key = JSON.stringify([path, port])
+    groups.set(key, [...(groups.get(key) ?? []), wire])
+  }
+  const multiple = [...groups.values()].filter((group) => group.length > 1)
+  expect(drawn.bars).toHaveLength(multiple.length)
+  const atBars = drawn.bars.map((bar) => wiresAt(drawn, bar))
+  for (const group of multiple) {
+    expect(atBars.filter((routes) => group.every((wire) => routes.includes(wire)))).toHaveLength(1)
+  }
+  for (const wire of drawn.wires) {
+    for (const dot of wire.junctions) {
+      const routes = wiresAt(drawn, dot)
+      expect(routes).toContain(wire)
+      const fanOut = routes.some((other) => other !== wire &&
+        other.source[0] === wire.source[0] && other.source[1] === wire.source[1])
+      // Three incoming routes can meet on a fourth arm. Exact arm counts need unrounded layout points.
+      const group = multiple.find((group) => group.includes(wire))
+      const count = group?.filter((other) => routes.includes(other)).length ?? 0
+      const intermediate = group && count >= 3 && count < group.length
+      expect(fanOut || intermediate, `a dot on ${wire.id} marks fan-out or an intermediate assembly join`).toBe(true)
+    }
+  }
+
   drawn.nodes.forEach((a, index) => {
     for (const b of drawn.nodes.slice(index + 1)) {
       const [outer, inner] = isAncestor(a.id, b.id) ? [a, b] : isAncestor(b.id, a.id) ? [b, a] : []
@@ -336,6 +374,13 @@ export function readabilityProblems(drawn: Drawn, structure: RawStructure, scene
     ),
   ]
 
+  for (const [i, bar] of drawn.bars.entries()) {
+    for (const other of drawn.bars.slice(i + 1)) if (overlap(bar, other)) problems.push('assembly bars overlap')
+    for (const dot of dots) if (overlap(bar, dot)) problems.push(`an assembly bar overlaps ${dot.name}`)
+    for (const button of drawn.buttons) if (overlap(bar, button)) problems.push('a bar covers a control')
+  }
+  const symbols = [...dots, ...drawn.bars.map((bar) => ({ name: 'an assembly bar', ...bar }))]
+
   // Nothing clipped.
   for (const text of drawn.texts) {
     const node = nodes.get(text.node)!
@@ -372,7 +417,7 @@ export function readabilityProblems(drawn: Drawn, structure: RawStructure, scene
     }
   }
   for (const text of drawn.texts) {
-    for (const dot of dots) if (overlap(text, dot)) problems.push(`${named(text)} overlaps ${dot.name}`)
+    for (const symbol of symbols) if (overlap(text, symbol)) problems.push(`${named(text)} overlaps ${symbol.name}`)
     for (const wire of drawn.wires) {
       if (wire.samples.some((point) => within(point, text))) problems.push(`${wire.id} runs through ${named(text)}`)
     }
@@ -418,7 +463,7 @@ export function readabilityProblems(drawn: Drawn, structure: RawStructure, scene
       if (overlap(label, node)) problems.push(`${name} overlaps ${node.id}`)
     }
     for (const mark of marks) if (overlap(label, mark)) problems.push(`${name} overlaps ${mark.name}`)
-    for (const dot of dots) if (overlap(label, dot)) problems.push(`${name} overlaps ${dot.name}`)
+    for (const symbol of symbols) if (overlap(label, symbol)) problems.push(`${name} overlaps ${symbol.name}`)
   })
   return problems
 }

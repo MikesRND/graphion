@@ -61,9 +61,9 @@ describe('sizeScene', () => {
     expect(graph.nodes.at(-1)!.ports).toEqual([{ name: 'bands', side: 'in', x: 0, y: BOUNDARY.height / 2 }])
     expect(graph.wires.filter((wire) => wire.source.node === input)).toHaveLength(3)
     expect(graph.wires.filter((wire) => wire.destination.node === output).map((wire) => wire.label?.text)).toEqual([
-      'all → [0:2]',
-      'all → [2:4]',
-      'all → [4:6]',
+      '→ [0:2]',
+      '→ [2:4]',
+      '→ [4:6]',
     ])
   })
 
@@ -201,7 +201,7 @@ describe('elkLayered', () => {
 
   test('a scope with nothing to show gives an empty drawing', async () => {
     const drawing = await layout({ scope: 'root', nodes: [], wires: [] })
-    expect(drawing).toMatchObject({ scope: 'root', nodes: [], wires: [] })
+    expect(drawing).toMatchObject({ scope: 'root', nodes: [], wires: [], assemblies: [] })
   })
 })
 
@@ -254,7 +254,7 @@ describe('viewport', () => {
     height: 80,
     ports: [],
   }
-  const drawing: Drawing = { scope: 'root', width: 400, height: 300, nodes: [node], wires: [] }
+  const drawing: Drawing = { scope: 'root', width: 400, height: 300, nodes: [node], wires: [], assemblies: [] }
   const area = { x: 48, y: 0, width: 752, height: 580 }
 
   test('a view shows a node when any part of it is inside the area', () => {
@@ -384,5 +384,112 @@ describe('inline layout', () => {
     expect(await request('root')).toBe(closed)
     expect(await request('root', [dut, branch])).not.toBe(open)
     expect(compute).toHaveBeenCalledTimes(4)
+  })
+})
+
+test.each(['ber-bpsk', 'ber-qpsk-viewer'] as const)('%s keeps the main signal chain straight', async (name) => {
+  const { wires } = await layout(sized(name))
+  const side = new Set(['root/delay', 'root/viewer'])
+  const chain = wires.filter((wire) => !side.has(wire.source.node) && !side.has(wire.destination.node))
+  expect(chain).toHaveLength(6)
+  for (const wire of chain) expect(wire.points).toHaveLength(2)
+})
+
+// Derive joins from the exact routes, independently of the junctions reported by ELK.
+// These fixtures have one assembled output. Ignore wires to readers crossing its routes.
+function assemblyJoins(contributors: Drawing['wires']) {
+  const bends = contributors.flatMap((wire) => wire.points.slice(1, -1))
+  const unique = new Map(bends.map((p) => [[p.x, p.y].join(), p]))
+  const joins = []
+  for (const point of unique.values()) {
+    const arms = new Set<string>()
+    let routes = 0
+    for (const wire of contributors) {
+      let through = false
+      wire.points.slice(1).forEach((b, i) => {
+        const a = wire.points[i]!
+        if (point.x < Math.min(a.x, b.x) || point.x > Math.max(a.x, b.x)) return
+        if (point.y < Math.min(a.y, b.y) || point.y > Math.max(a.y, b.y)) return
+        through = true
+        for (const end of [a, b]) {
+          if (end.x !== point.x || end.y !== point.y)
+            arms.add([Math.sign(end.x - point.x), Math.sign(end.y - point.y)].join())
+        }
+      })
+      if (through) routes++
+    }
+    if (arms.size >= 3) joins.push({ point, arms: arms.size, final: routes === contributors.length })
+  }
+  return joins
+}
+
+describe('assembly routing', () => {
+  const bank = 'root/bank'
+  for (const fixture of ['bank-1', 'bank-2', 'bank-5', 'bank-8'] as const) {
+    test(`${fixture}: only the common join gets a bar and fan-out keeps its dot`, async () => {
+      const model = readStructure(loadFixture(fixture))
+      for (const [scope, expanded] of [['root', [bank]], [bank, []]] as const) {
+        const { wires, assemblies } = await layout(sizeScene(projectScope(model, scope, expanded), measure))
+        const contributors = wires.filter((wire) => wire.assembly)
+        expect(contributors).toHaveLength(Number(fixture.slice(5)))
+        expect(wires.flatMap((wire) => wire.junctions)).toHaveLength(fixture === 'bank-8' ? 1 : 0)
+        if (fixture === 'bank-1') {
+          expect(assemblies).toEqual([])
+          continue
+        }
+        expect(assemblies).toHaveLength(1)
+        const bar = assemblies[0]!
+        expect(bar).toMatchObject({ path: bank, port: 'bands' })
+        const on = (point: Point, wire: Drawing['wires'][number]) =>
+          walk(wire.points).some((p) => Math.hypot(point.x - p.x, point.y - p.y) <= 1)
+        expect(contributors.every((wire) => on(bar, wire))).toBe(true)
+        for (const dot of wires.flatMap((wire) => wire.junctions)) {
+          expect(wires.filter((wire) => on(dot, wire)).map((wire) => wire.source.node))
+            .toEqual([bank + '/source0', bank + '/source0'])
+        }
+
+        const intermediate = assemblyJoins(contributors).filter((join) => !join.final)
+        for (const join of intermediate) expect(join.arms).toBe(3)
+        if (fixture === 'bank-2') expect(intermediate).toHaveLength(0)
+        else expect(intermediate.length).toBeGreaterThan(0)
+      }
+    })
+  }
+
+  test.each([
+    { scope: 'root', expanded: [bank], intermediate: 4, final: 3 },
+    { scope: bank, expanded: [], intermediate: 3, final: 4 },
+  ])('chained bank in $scope: only intermediate four-way joins get dots', async (view) => {
+    const model = readStructure(loadFixture('chained-bank'))
+    const { wires, assemblies } = await layout(sizeScene(projectScope(model, view.scope, view.expanded), measure))
+    const contributors = wires.filter((wire) => wire.assembly)
+    expect(contributors).toHaveLength(4)
+    const joins = assemblyJoins(contributors)
+    // Fail if a placement change stops exercising either side of the rule.
+    expect(joins.filter((join) => !join.final).map((join) => join.arms)).toEqual([view.intermediate])
+    expect(joins.filter((join) => join.final).map((join) => join.arms)).toEqual([view.final])
+    expect(assemblies).toEqual([{ path: bank, port: 'bands', ...joins.find((join) => join.final)!.point }])
+    const dots = wires.flatMap((wire) => wire.junctions)
+    for (const { point, arms, final } of joins) {
+      const here = dots.filter((dot) => dot.x === point.x && dot.y === point.y)
+      expect(here).toHaveLength(!final && arms === 4 ? 1 : 0)
+    }
+  })
+
+  test.each([
+    ['ddc', '[0:2]'],
+    ['middle-band', '[2:4]'],
+  ] as const)('%s: first contribution is straight even when its rows have no reader', async (name, read) => {
+    const model = readStructure(loadFixture(name))
+    const dut = 'root/dut'
+    for (const expanded of [[dut], [dut, ...[0, 1, 2].map((i) => dut + '/ddc' + i)]]) {
+      const { wires } = await layout(sizeScene(projectScope(model, 'root', expanded), measure))
+      const straight = wires.filter((wire) => wire.points.length === 2)
+      const into = straight.filter((wire) => wire.assembly)
+      const out = straight.filter((wire) => wire.source.node === dut && wire.source.port === 'bands')
+      expect(into.map((wire) => wire.label?.text)).toEqual(['→ [0:2]'])
+      // A straight reader is a placement preference. Its selection still follows the recorded rows.
+      expect(out.map((wire) => wire.label?.text)).toEqual([read])
+    }
   })
 })

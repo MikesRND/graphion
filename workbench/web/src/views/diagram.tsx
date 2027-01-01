@@ -328,6 +328,31 @@ function WirePath({ data }: EdgeProps<DiagramWire>) {
   )
 }
 
+// Put the join above even a selected wire's hit area. It is another way to
+// press the output port, which already has a keyboard route.
+function Assembly({ join }: { join: Drawing['assemblies'][number] }) {
+  const { selection, traced, send } = useContext(InteractionContext)
+  const { path, port, x, y } = join
+  const item: Selection = { kind: 'port', path, port }
+  const selected = sameItem(selection, item)
+  const mark = selected ? ' wb-selected' : traced.has(portKey(path, port)) ? ' wb-traced' : ''
+  const className = `wb-assembly${mark}`
+  const style = { left: x, top: y }
+  if (!send) return <span className={className} style={style} />
+  return (
+    <button
+      type="button"
+      tabIndex={-1}
+      className={className}
+      style={style}
+      aria-current={selected}
+      aria-label={`Inspect assembled output ${displayName(path)}.${port}`}
+      title={`Inspect assembled output ${displayName(path)}.${port}`}
+      onClick={singleClick(() => send({ type: 'select', item }))}
+    />
+  )
+}
+
 const nodeTypes = { node: NodeBox }
 const edgeTypes = { wire: WirePath }
 
@@ -490,6 +515,11 @@ function Diagram({ host, drawing, anchor, navigation, selection, ancestor, chain
           zoomOnDoubleClick={false}
           aria-label={`Diagram of ${displayName(drawing.scope)}`}
         >
+          <EdgeLabelRenderer>
+            {drawing.assemblies.map((join) => (
+              <Assembly key={portKey(join.path, join.port)} join={join} />
+            ))}
+          </EdgeLabelRenderer>
           <Controls
             showInteractive={false}
             showFitView={false}

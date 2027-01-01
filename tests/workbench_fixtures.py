@@ -34,6 +34,27 @@ class Reader(Block):
     x: Array = In(1, 64)
 
 
+class Stage(Block):
+    x: Array = In(1, 64)
+    y: Array = Out(1, 64)
+
+
+class ChainedBank(Block):
+    """The four-way join is intermediate when expanded and final when entered."""
+
+    bands: Array = Out(4, 64)
+
+    def build(self):
+        w0 = self.child("w0", Producer())
+        w1 = self.child("w1", Stage())
+        w2 = self.child("w2", Stage())
+        w3 = self.child("w3", Producer())
+        self.connect(w0, "y", w1, "x")
+        self.connect(w1, "y", w2, "x")
+        self.assemble_output("bands", [(w, "y", slice(i, i + 1)) for i, w in enumerate((w0, w1, w2, w3))])
+        self.connect(w3, "y", self.child("reader", Reader()), "x")
+
+
 class Bank(Block):
     count: int = Param()
     mixed: bool = Param(default=False)
@@ -63,11 +84,18 @@ class MiddleBand(Block):
 
 
 def review_models():
-    for count in (1, 5, 8):
+    for count in (1, 2, 5, 8):
         model = Block()
         model.child("bank", Bank(count=count, mixed=count == 8))
         model.setup(Ctx(rate=1024, n=64, channels=count))
         yield f"bank-{count}", model
+
+    chained = Block()
+    bank = chained.child("bank", ChainedBank())
+    for row in (0, 3):
+        chained.connect(bank, "bands", chained.child(f"read{row}", Reader()), "x", channels=slice(row, row + 1))
+    chained.setup(Ctx(rate=1024, n=64, channels=1))
+    yield "chained-bank", chained
 
     names = Block()
     for name in ("line\nbreak\t A  B", r"line\nbreak\t A  B", "A B", "A  B"):

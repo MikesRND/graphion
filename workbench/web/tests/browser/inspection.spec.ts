@@ -298,12 +298,14 @@ test("a port is one item on its block and at the edge of its block's own diagram
   await expect(edge).toContainClass('wb-selected')
   await expect(edge.getByRole('button')).toHaveAccessibleName('Inspect port root/dut.bands')
   await expect(port(page, 'root/dut', 'bands')).toHaveAttribute('aria-current', 'true')
-  await expect(page.locator('.wb-selected')).toHaveCount(1)
+  await expect(page.locator('.wb-assembly')).toHaveAttribute('aria-current', 'true')
+  await expect(page.locator('.wb-selected')).toHaveCount(2)
 
   // The other edge is the same block's input, selected from here.
   await page.locator('[data-kind="input"]').getByRole('button').click()
   await expect(subtitle(page)).toHaveText('Input of dut')
   await expect(edge).not.toContainClass('wb-selected')
+  await expect(page.locator('.wb-assembly')).toHaveAttribute('aria-current', 'false')
   await page.goBack()
   await expect(scope(page)).toHaveAttribute('data-scope', 'root')
   await expect(port(page, 'root/dut', 'x')).toHaveAttribute('aria-current', 'true')

@@ -25,6 +25,8 @@ export interface SceneWire {
   id: string
   source: Readonly<Endpoint>
   destination: Readonly<Endpoint>
+  /** True when the connection places a whole output in rows of its owner's assembled output. */
+  assembly: boolean
 }
 
 export interface Scene {
@@ -38,6 +40,9 @@ export interface Scene {
   /** The connections the scope owns, in recording order. */
   wires: SceneWire[]
 }
+
+/** The storage role of an Out that several whole outputs fill, each in its own rows. */
+const ASSEMBLED = 'assembled_output'
 
 /** A wire's id. It names the connection by its place in the document, in every scope. */
 export const wireId = (connection: number) => `wire-${connection}`
@@ -127,7 +132,12 @@ export function projectScope(document: StructureDocument, scope: string = ROOT, 
           )
         }
       }
-      scene.wires.push({ id: wireId(index), source, destination })
+      // The recorded role and the destination rows say so, whatever produces the signal.
+      const assembly =
+        destination.path === scope &&
+        destination.channels !== null &&
+        root.storage?.[destination.port] === ASSEMBLED
+      scene.wires.push({ id: wireId(index), source, destination, assembly })
     })
     return scene
   }

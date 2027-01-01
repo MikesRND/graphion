@@ -49,7 +49,8 @@ export function rangeText(channels: Bounds): string | null {
 export function rowsText(source: Bounds, destination: Bounds): string | null {
   const selected = rangeText(source)
   const placed = rangeText(destination)
-  return placed ? `${selected ?? 'all'} → ${placed}` : selected
+  if (!placed) return selected
+  return selected ? `${selected} → ${placed}` : `→ ${placed}`
 }
 
 export function dtypeText(dtype: Dtype): string {
