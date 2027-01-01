@@ -395,6 +395,34 @@ test.each(['ber-bpsk', 'ber-qpsk-viewer'] as const)('%s keeps the main signal ch
   for (const wire of chain) expect(wire.points).toHaveLength(2)
 })
 
+// Derive joins from the exact routes, independently of the junctions reported by ELK.
+// These fixtures have one assembled output. Ignore wires to readers crossing its routes.
+function assemblyJoins(contributors: Drawing['wires']) {
+  const bends = contributors.flatMap((wire) => wire.points.slice(1, -1))
+  const unique = new Map(bends.map((p) => [[p.x, p.y].join(), p]))
+  const joins = []
+  for (const point of unique.values()) {
+    const arms = new Set<string>()
+    let routes = 0
+    for (const wire of contributors) {
+      let through = false
+      wire.points.slice(1).forEach((b, i) => {
+        const a = wire.points[i]!
+        if (point.x < Math.min(a.x, b.x) || point.x > Math.max(a.x, b.x)) return
+        if (point.y < Math.min(a.y, b.y) || point.y > Math.max(a.y, b.y)) return
+        through = true
+        for (const end of [a, b]) {
+          if (end.x !== point.x || end.y !== point.y)
+            arms.add([Math.sign(end.x - point.x), Math.sign(end.y - point.y)].join())
+        }
+      })
+      if (through) routes++
+    }
+    if (arms.size >= 3) joins.push({ point, arms: arms.size, final: routes === contributors.length })
+  }
+  return joins
+}
+
 describe('assembly routing', () => {
   const bank = 'root/bank'
   for (const fixture of ['bank-1', 'bank-2', 'bank-5', 'bank-8'] as const) {
@@ -420,33 +448,33 @@ describe('assembly routing', () => {
             .toEqual([bank + '/source0', bank + '/source0'])
         }
 
-        // At each bend, count the distinct directions taken by all wires
-        // through it. A plain join must be a T, never a four-way crossing.
-        const corners = contributors.flatMap((wire) => wire.points.slice(1, -1))
-        const plain = new Set<string>()
-        for (const p of corners) {
-          if (p.x === bar.x && p.y === bar.y) continue
-          if (contributors.filter((wire) => on(p, wire)).length < 2) continue
-          const arms = new Set<string>()
-          for (const wire of wires) {
-            wire.points.slice(1).forEach((b, i) => {
-              const a = wire.points[i]!
-              if (p.x < Math.min(a.x, b.x) || p.x > Math.max(a.x, b.x)) return
-              if (p.y < Math.min(a.y, b.y) || p.y > Math.max(a.y, b.y)) return
-              for (const end of [a, b]) {
-                if (end.x !== p.x || end.y !== p.y) arms.add([Math.sign(end.x - p.x), Math.sign(end.y - p.y)].join())
-              }
-            })
-          }
-          if (arms.size < 3) continue
-          expect(arms.size).toBe(3)
-          plain.add([p.x, p.y].join())
-        }
-        if (fixture === 'bank-2') expect(plain.size).toBe(0)
-        else expect(plain.size).toBeGreaterThan(0)
+        const intermediate = assemblyJoins(contributors).filter((join) => !join.final)
+        for (const join of intermediate) expect(join.arms).toBe(3)
+        if (fixture === 'bank-2') expect(intermediate).toHaveLength(0)
+        else expect(intermediate.length).toBeGreaterThan(0)
       }
     })
   }
+
+  test.each([
+    { scope: 'root', expanded: [bank], intermediate: 4, final: 3 },
+    { scope: bank, expanded: [], intermediate: 3, final: 4 },
+  ])('chained bank in $scope: only intermediate four-way joins get dots', async (view) => {
+    const model = readStructure(loadFixture('chained-bank'))
+    const { wires, assemblies } = await layout(sizeScene(projectScope(model, view.scope, view.expanded), measure))
+    const contributors = wires.filter((wire) => wire.assembly)
+    expect(contributors).toHaveLength(4)
+    const joins = assemblyJoins(contributors)
+    // Fail if a placement change stops exercising either side of the rule.
+    expect(joins.filter((join) => !join.final).map((join) => join.arms)).toEqual([view.intermediate])
+    expect(joins.filter((join) => join.final).map((join) => join.arms)).toEqual([view.final])
+    expect(assemblies).toEqual([{ path: bank, port: 'bands', ...joins.find((join) => join.final)!.point }])
+    const dots = wires.flatMap((wire) => wire.junctions)
+    for (const { point, arms, final } of joins) {
+      const here = dots.filter((dot) => dot.x === point.x && dot.y === point.y)
+      expect(here).toHaveLength(!final && arms === 4 ? 1 : 0)
+    }
+  })
 
   test.each([
     ['ddc', '[0:2]'],

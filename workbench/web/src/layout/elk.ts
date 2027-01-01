@@ -55,26 +55,40 @@ function assemblies<T extends GraphWire>(wires: T[]): T[][] {
   return [...groups.values()].filter((group) => group.length > 1)
 }
 
-/** ELK may report a join on any one of the routes passing through it. */
-function onRoute(point: Point, { points }: DrawnWire): boolean {
-  const between = (value: number, a: number, b: number) => value >= Math.min(a, b) - 0.5 && value <= Math.max(a, b) + 0.5
-  for (let i = 1; i < points.length; i++) {
-    const from = points[i - 1]!
-    const to = points[i]!
-    if (between(point.x, from.x, to.x) && between(point.y, from.y, to.y)) return true
+/** ELK can report the junction on any one route. Count both arms of a bend but its route only once. */
+function junctionAt({ x, y }: Point, group: DrawnWire[]) {
+  let routes = 0
+  let left = false, right = false, above = false, below = false
+  for (const { points } of group) {
+    let through = false
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1]!
+      const b = points[i]!
+      if (x < Math.min(a.x, b.x) - 0.5 || x > Math.max(a.x, b.x) + 0.5) continue
+      if (y < Math.min(a.y, b.y) - 0.5 || y > Math.max(a.y, b.y) + 0.5) continue
+      through = true
+      left ||= Math.min(a.x, b.x) < x - 0.5
+      right ||= Math.max(a.x, b.x) > x + 0.5
+      above ||= Math.min(a.y, b.y) < y - 0.5
+      below ||= Math.max(a.y, b.y) > y + 0.5
+    }
+    if (through) routes++
   }
-  return false
+  return { routes, fourWay: left && right && above && below }
 }
 
-// Keep a writer's genuine fan-out dot. Earlier joins on the incoming trunk
-// are plain T junctions. Only the join shared by every route gets a bar.
+// Keep fan-out dots and mark intermediate four-way joins so they cannot read
+// as crossings. A T needs no dot. The final join gets only the bar.
 function assemblyJoin(group: DrawnWire[]): Point {
   let join: Point | undefined
   for (const wire of group) {
     wire.junctions = wire.junctions.filter((point) => {
-      if (!group.some((other) => other !== wire && onRoute(point, other))) return true
-      if (!join && group.every((other) => onRoute(point, other))) join = point
-      return false
+      const { routes, fourWay } = junctionAt(point, group)
+      if (routes === group.length) {
+        join ??= point
+        return false
+      }
+      return routes === 1 || fourWay
     })
   }
   if (!join) throw new Error(`No common join for assembled output ${portId(group[0]!.destination)}.`)

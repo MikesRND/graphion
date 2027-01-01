@@ -437,7 +437,7 @@ junctions and labels use the drawing's coordinates, even inside a composite.
 
 A wire has an `id`, a `source` and a `destination` that each name a node and a
 port, an `assembly` flag for contributions, the `points` of its route from
-port to port, the `junctions` that mark fan-out with dots, and a `label` or
+port to port, the `junctions` drawn as dots, and a `label` or
 `null`. The wire id uses the connection's zero-based index in the full
 document and stays the same across scopes. The scene retains both ends'
 channel bounds until layout measures the label. A drawn label carries its
@@ -451,9 +451,11 @@ ports has no label. The wire inspector lists the ranges at both ends.
 A contribution places a source in recorded rows of its owner's
 `assembled_output`. In the expanded or entered scope, a single vertical
 bar marks the final join shared by every route contributing to that port.
-Earlier incoming joins are plain T junctions. A single contribution has
-no join and no bar. A writer that also supplies a reader keeps its fan-out
-dot. Pressing the bar shows all the output's upstream paths. Pressing a
+The bar stands alone even when four arms meet there. At earlier joins,
+three arms form a plain T and four arms meet at a dot. Unrelated wires
+cross without a dot. A single contribution has no join and no bar.
+Fan-out keeps its dot, including where a writer also supplies a reader.
+Pressing the bar shows all the output's upstream paths. Pressing a
 contribution or its label selects that wire alone.
 
 The layout prefers to keep the first recorded contribution straight.

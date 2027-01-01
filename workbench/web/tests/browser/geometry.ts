@@ -223,6 +223,13 @@ export async function settled(page: Page, structure: RawStructure, scene: Scene 
   return drawn
 }
 
+/** Rounded bends pass close to the original junction. Sample the actual SVG paths. */
+export function wiresAt(drawn: Drawn, mark: Box) {
+  const x = mark.x + mark.width / 2
+  const y = mark.y + mark.height / 2
+  return drawn.wires.filter((wire) => wire.samples.some((p) => Math.hypot(p.x - x, p.y - y) < 3 * drawn.zoom))
+}
+
 /**
  * The pass criteria of a diagram: every block and wire of the scene and nothing else,
  * ports in declaration order, wires on their named ports and clear of unrelated blocks,
@@ -298,19 +305,9 @@ export function expectDrawn(drawn: Drawn, structure: RawStructure, scene: Scene 
     }
   }
 
-  // Rounded bends pass close to the original junction. Check the actual
-  // SVG routes against their recorded endpoints, independently of ELK.
-  const through = (mark: Box, wire: Drawn['wires'][number]) =>
-    wire.samples.some((p) => Math.hypot(p.x - mark.x - mark.width / 2, p.y - mark.y - mark.height / 2) < 3 * drawn.zoom)
   const groups = new Map<string, Drawn['wires']>()
   const records = new Map(connections.map((connection) => [connection.id, connection]))
   for (const wire of drawn.wires) {
-    for (const dot of wire.junctions) {
-      const peers = drawn.wires.filter((other) =>
-        other.source[0] === wire.source[0] && other.source[1] === wire.source[1] && through(dot, other),
-      )
-      expect(peers.length, `a dot on ${wire.id} marks fan-out`).toBeGreaterThan(1)
-    }
     const { owner, destination: { path, port, channels } } = records.get(wire.id)!
     if (owner !== path || channels === null || block(structure, path).storage?.[port] !== 'assembled_output') continue
     const key = JSON.stringify([path, port])
@@ -318,8 +315,22 @@ export function expectDrawn(drawn: Drawn, structure: RawStructure, scene: Scene 
   }
   const multiple = [...groups.values()].filter((group) => group.length > 1)
   expect(drawn.bars).toHaveLength(multiple.length)
+  const atBars = drawn.bars.map((bar) => wiresAt(drawn, bar))
   for (const group of multiple) {
-    expect(drawn.bars.filter((bar) => group.every((wire) => through(bar, wire)))).toHaveLength(1)
+    expect(atBars.filter((routes) => group.every((wire) => routes.includes(wire)))).toHaveLength(1)
+  }
+  for (const wire of drawn.wires) {
+    for (const dot of wire.junctions) {
+      const routes = wiresAt(drawn, dot)
+      expect(routes).toContain(wire)
+      const fanOut = routes.some((other) => other !== wire &&
+        other.source[0] === wire.source[0] && other.source[1] === wire.source[1])
+      // Three incoming routes can meet on a fourth arm. Exact arm counts need unrounded layout points.
+      const group = multiple.find((group) => group.includes(wire))
+      const count = group?.filter((other) => routes.includes(other)).length ?? 0
+      const intermediate = group && count >= 3 && count < group.length
+      expect(fanOut || intermediate, `a dot on ${wire.id} marks fan-out or an intermediate assembly join`).toBe(true)
+    }
   }
 
   drawn.nodes.forEach((a, index) => {
