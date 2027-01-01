@@ -492,8 +492,9 @@ the range labels with the document's own ranges.
 | Scenes | Shown |
 | --- | --- |
 | Four | Each example topology as it opens |
-| Three | The DDC root with `dut` expanded, then one branch as well, then all three branches |
-| Three | `dut` entered, `dut` entered with one branch expanded, and that branch entered |
+| Eight | The DDC root with `dut` expanded and every subset of its branches expanded |
+| Eight | `dut` entered with every subset of its branches expanded |
+| Three | Each DDC branch entered |
 
 Each scene leaves a screenshot in `workbench/web/tests/browser/results/review`,
 named for the scene.

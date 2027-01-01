@@ -90,7 +90,7 @@ export function read(frame: Frame): Promise<Drawn> {
         const toScreen = path.getScreenCTM()!
         const length = path.getTotalLength()
         const samples = []
-        for (let along = 0; along < length; along += 2) samples.push(path.getPointAtLength(along))
+        for (let along = 0; along < length; along += 1) samples.push(path.getPointAtLength(along))
         samples.push(path.getPointAtLength(length))
         const { wire, sourceNode, sourcePort, destinationNode, destinationPort } = path.dataset
         return {
@@ -393,21 +393,22 @@ export function readabilityProblems(drawn: Drawn, structure: RawStructure, scene
     const middle = label.y + label.height / 2
     const carried = drawn.wires.find((wire) => wire.id === label.wire)
     // The wire enters one end of the label and leaves the other, along its center line.
-    const under = carried?.samples.filter((point) => within(point, label, -1)) ?? []
+    // Samples are one layout unit apart. Scale the endpoint tolerance with them.
+    const under = carried?.samples.filter((point) => within(point, label, -zoom)) ?? []
     const xs = under.map((point) => point.x)
     if (
       under.length === 0 ||
-      under.some((point) => Math.abs(point.y - middle) > 1.5) ||
-      Math.min(...xs) > label.x + 1 ||
-      Math.max(...xs) < label.x + label.width - 1
+      under.some((point) => Math.abs(point.y - middle) > 1.5 * zoom) ||
+      Math.min(...xs) > label.x + zoom ||
+      Math.max(...xs) < label.x + label.width - zoom
     ) {
       problems.push(`${name} is not on a straight run of its wire`)
     }
     for (const other of drawn.labels.slice(index + 1)) {
-      if (overlap(label, other, 2)) problems.push(`${name} touches the label of ${other.wire}`)
+      if (overlap(label, other, 2 * zoom)) problems.push(`${name} touches the label of ${other.wire}`)
     }
     for (const wire of drawn.wires) {
-      if (wire !== carried && wire.samples.some((point) => within(point, label, -1))) {
+      if (wire !== carried && wire.samples.some((point) => within(point, label, -zoom))) {
         problems.push(`${wire.id} runs under ${name}`)
       }
     }

@@ -5,7 +5,7 @@ import { expect, test } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { loadFixture } from '../fixtures'
-import { expectDrawn, readabilityProblems, settled } from './geometry'
+import { expectDrawn, read, readabilityProblems, settled } from './geometry'
 import { TOPOLOGIES, workbenchUrl } from './launchers'
 
 /** Beside the other browser results, which Playwright clears at the start of a run. */
@@ -13,14 +13,20 @@ const REVIEW = fileURLToPath(new URL('./results/review/', import.meta.url))
 
 const DUT = 'root/dut'
 const BRANCHES = [`${DUT}/ddc0`, `${DUT}/ddc1`, `${DUT}/ddc2`]
+// Visit every subset both inside the composite and in the surrounding diagram.
+const subsets = Array.from({ length: 2 ** BRANCHES.length }, (_, mask) =>
+  BRANCHES.filter((_, index) => mask & (1 << index)),
+)
 const SCENES = [
   ...TOPOLOGIES.map((model) => ({ name: model, model, scope: 'root', expanded: [] as string[] })),
-  { name: 'ddc-dut-expanded', model: 'ddc', scope: 'root', expanded: [DUT] },
-  { name: 'ddc-branch-expanded', model: 'ddc', scope: 'root', expanded: [DUT, BRANCHES[1]!] },
-  { name: 'ddc-all-expanded', model: 'ddc', scope: 'root', expanded: [DUT, ...BRANCHES] },
-  { name: 'ddc-dut-entered', model: 'ddc', scope: DUT, expanded: [] },
-  { name: 'ddc-dut-entered-branch-expanded', model: 'ddc', scope: DUT, expanded: [BRANCHES[1]!] },
-  { name: 'ddc-branch-entered', model: 'ddc', scope: BRANCHES[1]!, expanded: [] },
+  ...subsets.flatMap((paths) => {
+    const suffix = paths.map((path) => '-' + path.split('/').at(-1)).join('')
+    return [
+      { name: 'ddc-expanded' + suffix, model: 'ddc', scope: 'root', expanded: [DUT, ...paths] },
+      { name: 'ddc-entered' + suffix, model: 'ddc', scope: DUT, expanded: paths },
+    ] as const
+  }),
+  ...BRANCHES.map((scope) => ({ name: scope.split('/').at(-1) + '-entered', model: 'ddc' as const, scope, expanded: [] })),
 ] as const
 
 // The size the review compares screenshots at.
@@ -55,3 +61,13 @@ for (const { name, model, ...scene } of SCENES) {
     await page.screenshot({ path: `${REVIEW}${name}.png` })
   })
 }
+
+test('the same labels stay on their wires above unit zoom', async ({ page }) => {
+  const structure = loadFixture('ddc')
+  const scene = { scope: DUT, expanded: [] }
+  await page.goto(workbenchUrl('ddc') + '#' + DUT)
+  const fitted = await settled(page, structure, scene)
+  await page.getByRole('button', { name: /zoom in/i }).click()
+  await expect.poll(async () => (await read(page.mainFrame())).zoom).toBeGreaterThan(Math.max(fitted.zoom, 1))
+  expect(readabilityProblems(await read(page.mainFrame()), structure, scene)).toEqual([])
+})
