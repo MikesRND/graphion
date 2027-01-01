@@ -7,7 +7,13 @@ JSON-compatible snapshot of the selected subtree. It raises `SetupError`
 unless the tree has completed setup. It reads the recorded structure without
 running a block or reading signal buffers or State contents.
 
-The document has three keys. Both derived sections have an `origin` string
+The document has four keys. `workbench_version` is the integer `1`.
+It versions the snapshot independently of the Graphion description.
+Changing the meaning of `sources` or `rates` requires a new Workbench
+version even when the Graphion schema stays the same. Readers may ignore
+extra fields. The three data sections follow.
+
+Both derived sections have an `origin` string
 and a `ports` mapping indexed first by [block path](../docs/reference/introspection.md#root-record)
 and then by port name. A block with no entries in a section has no key there.
 
@@ -95,8 +101,10 @@ path instead. The server skips symbolic links elsewhere in the build.
 - **The page loads only its own files.** Responses carry a content security
   policy that allows scripts, styles and requests from the same origin only.
 
-The page refuses a document whose `description.schema_version` is not `3` and
-shows the reason instead of a diagram. It also refuses a block record
+The page requires both `workbench_version: 1` and
+`description.schema_version: 3`. If either version is missing or
+unsupported, it explains the problem in place of the diagram. Regenerate
+unversioned exports. The page also refuses a block record
 without a path, a definition, `parameters`, children or declarations with a
 name, a kind and a value type. A block's context must be null or carry
 the rate, its exact form or null, `n`, `channels`, `dtype` and `xp`. An unresolved

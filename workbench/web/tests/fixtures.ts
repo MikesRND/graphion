@@ -11,6 +11,7 @@ export const TRACE_FIXTURES = [...FIXTURES, 'standalone', 'crossing'] as const
 
 /** Enough of a structure document for a check to state what it expects, read straight from the JSON. */
 export interface RawStructure {
+  workbench_version: number
   description: {
     schema_version: number
     blocks: {

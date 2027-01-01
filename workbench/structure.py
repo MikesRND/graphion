@@ -61,6 +61,7 @@ def structure_document(root: Block):
             rates[path] = {name: _rate_record(block, path, name) for name in ports}
 
     return {
+        "workbench_version": 1,
         "description": description,
         "sources": {"origin": "graphion.resolve_sources", "ports": sources},
         "rates": {"origin": "graphion.dsp.streams.stream_ctx", "ports": rates},

@@ -36,9 +36,18 @@ test('a standalone leaf shows its class and ports on a single block', async ({ p
   await expect(page.locator('path[data-wire]')).toHaveCount(0)
 })
 
+test('an unversioned snapshot calls for a matching export and page', async ({ page }) => {
+  const structure = loadFixture('time-domain')
+  Reflect.deleteProperty(structure, 'workbench_version')
+  await page.route('**/structure.json', (route) => route.fulfill({ json: structure }))
+  await page.goto(WORKBENCH)
+  await expect(page.getByRole('alert')).toContainText('this document has no version')
+  await expect(page.locator('[data-node]')).toHaveCount(0)
+})
+
 test('the page refuses a description schema it does not know and says so', async ({ page }) => {
   await page.route('**/structure.json', (route) =>
-    route.fulfill({ json: { description: { schema_version: 4 }, sources: {}, rates: {} } }),
+    route.fulfill({ json: { workbench_version: 1, description: { schema_version: 4 }, sources: {}, rates: {} } }),
   )
   await page.goto(WORKBENCH)
   await expect(page.getByRole('alert')).toHaveText(

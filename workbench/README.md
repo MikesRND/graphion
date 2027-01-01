@@ -135,7 +135,9 @@ uv run --locked python -m workbench --export dist/workbench
 ```
 
 The command creates the directory and writes or replaces one JSON file per
-name in the table above, such as `ddc.json`.
+name in the table above, such as `ddc.json`. Each file carries Workbench
+version 1 and Graphion description schema 3. Regenerate older unversioned
+exports and rebuild the page from the same checkout.
 
 ## Inspect a model in Python
 

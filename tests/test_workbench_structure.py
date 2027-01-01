@@ -51,7 +51,8 @@ def test_document_is_detached_strict_json_and_omits_current_controls(model, monk
     document = structure_document(model)
     assert state_and_outputs(model) == before
     assert json.loads(json.dumps(document, allow_nan=False)) == document
-    assert set(document) == {"description", "sources", "rates"}
+    assert set(document) == {"workbench_version", "description", "sources", "rates"}
+    assert document["workbench_version"] == 1
 
     expected = model.describe()
     for record in expected["blocks"]:
