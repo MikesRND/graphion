@@ -1,172 +1,16 @@
 // Compare Chrome's geometry with the exported document in both the frame and the launched page.
-import { expect, test, type Frame, type Page } from '@playwright/test'
-import { block, loadFixture, ownedConnections, portNames, type FixtureName, type RawStructure } from '../fixtures'
+import { expect, test, type Page } from '@playwright/test'
+import { block, loadFixture, type FixtureName, type RawStructure } from '../fixtures'
+import { expectDrawn, read, settled, type Box, type Drawn, type Point } from './geometry'
 import { TOPOLOGIES, workbenchUrl } from './launchers'
 
 const HARNESS = `http://127.0.0.1:${process.env.HARNESS_PORT}/tests/browser/harness.html`
-
-interface Box {
-  x: number
-  y: number
-  width: number
-  height: number
-}
-interface Point {
-  x: number
-  y: number
-}
-interface Drawn {
-  viewport: { width: number; height: number }
-  controls: Box
-  nodes: (Box & { id: string })[]
-  ports: (Point & { node: string; port: string })[]
-  wires: { id: string; source: [string, string]; destination: [string, string]; samples: Point[] }[]
-  labels: (Box & { wire: string; text: string })[]
-}
-
-/** Read the drawn geometry from the frame's own document, in CSS pixels of the frame. */
-function read(frame: Frame): Promise<Drawn> {
-  return frame.evaluate(() => {
-    const box = (element: Element) => {
-      const { x, y, width, height } = element.getBoundingClientRect()
-      return { x, y, width, height }
-    }
-    return {
-      viewport: { width: innerWidth, height: innerHeight },
-      controls: box(document.querySelector('.react-flow__controls')!),
-      nodes: [...document.querySelectorAll<HTMLElement>('[data-node]')].map((element) => ({
-        id: element.dataset.node!,
-        ...box(element),
-      })),
-      ports: [...document.querySelectorAll<HTMLElement>('[data-port]')].map((element) => {
-        const { x, y, width, height } = box(element)
-        const node = element.closest<HTMLElement>('[data-node]')!.dataset.node!
-        return { node, port: element.dataset.port!, x: x + width / 2, y: y + height / 2 }
-      }),
-      wires: [...document.querySelectorAll<SVGPathElement>('path[data-wire]')].map((path) => {
-        const toScreen = path.getScreenCTM()!
-        const length = path.getTotalLength()
-        const samples = []
-        for (let along = 0; along < length; along += 2) samples.push(path.getPointAtLength(along))
-        samples.push(path.getPointAtLength(length))
-        const { wire, sourceNode, sourcePort, destinationNode, destinationPort } = path.dataset
-        return {
-          id: wire!,
-          source: [sourceNode!, sourcePort!] as [string, string],
-          destination: [destinationNode!, destinationPort!] as [string, string],
-          samples: samples.map((point) => {
-            const { x, y } = point.matrixTransform(toScreen)
-            return { x, y }
-          }),
-        }
-      }),
-      labels: [...document.querySelectorAll<SVGGElement>('[data-label]')].map((group) => ({
-        wire: group.dataset.label!,
-        text: group.textContent!,
-        ...box(group.querySelector('rect')!),
-      })),
-    }
-  })
-}
-
-const within = (point: Point, area: Box, margin = 0) =>
-  point.x > area.x + margin &&
-  point.x < area.x + area.width - margin &&
-  point.y > area.y + margin &&
-  point.y < area.y + area.height - margin
-
-function expectVisible({ viewport, controls, nodes, labels, wires }: Drawn) {
-  const inView = ({ x, y }: Point) => x >= 0 && y >= 0 && x <= viewport.width && y <= viewport.height
-  expect(nodes.length).toBeGreaterThan(0)
-  for (const box of [...nodes, ...labels]) {
-    const right = box.x + box.width
-    const bottom = box.y + box.height
-    expect(inView(box) && inView({ x: right, y: bottom }), JSON.stringify(box)).toBe(true)
-    const clear =
-      right <= controls.x ||
-      box.x >= controls.x + controls.width ||
-      bottom <= controls.y ||
-      box.y >= controls.y + controls.height
-    expect(clear, `controls cover ${JSON.stringify(box)}`).toBe(true)
-  }
-  for (const wire of wires) {
-    expect(wire.samples.find((point) => !inView(point) || within(point, controls)), wire.id).toBeUndefined()
-  }
-}
-
-/**
- * Wait until the view has drawn the scope, fitted it into the frame and come to rest.
- * A drawing can be wholly visible before its fit has centered it, so two readings a
- * frame apart must agree.
- */
-async function settled(page: Page, structure: RawStructure, scope = 'root'): Promise<Drawn> {
-  const frame = page.frames().at(-1)!
-  let drawn!: Drawn
-  await expect(async () => {
-    const earlier = await read(frame)
-    await frame.evaluate(() => new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(next))))
-    drawn = await read(frame)
-    expect(drawn.wires).toHaveLength(ownedConnections(structure, scope).length)
-    expectVisible(drawn)
-    expect(drawn.nodes).toEqual(earlier.nodes)
-  }).toPass({ timeout: 10_000 })
-  return drawn
-}
 
 async function open(page: Page, name: FixtureName, scope = 'root'): Promise<RawStructure> {
   const structure = loadFixture(name)
   await page.goto(HARNESS)
   await page.evaluate(({ structure, scope }) => window.harness.open(structure, scope), { structure, scope })
   return structure
-}
-
-/** The pass criteria of the first diagram, for the root scope of one document. */
-function expectRootDrawn(drawn: Drawn, structure: RawStructure) {
-  const children = block(structure, 'root').children
-  expect(drawn.nodes.map((node) => node.id).sort()).toEqual([...children].sort())
-
-  // Ports are drawn on the block's edges, top to bottom in declaration order.
-  for (const node of drawn.nodes) {
-    const ports = drawn.ports.filter((port) => port.node === node.id).sort((a, b) => a.y - b.y)
-    const inputs = ports.filter((port) => Math.abs(port.x - node.x) < 1)
-    const outputs = ports.filter((port) => Math.abs(port.x - (node.x + node.width)) < 1)
-    expect(inputs.map((port) => port.port)).toEqual(portNames(structure, node.id, 'In'))
-    expect(outputs.map((port) => port.port)).toEqual(portNames(structure, node.id, 'Out'))
-    expect(inputs.length + outputs.length).toBe(ports.length)
-  }
-
-  // Every recorded connection of the scope is one wire, and nothing else is.
-  const key = (source: [string, string], destination: [string, string]) =>
-    `${source.join('.')} → ${destination.join('.')}`
-  expect(drawn.wires.map((wire) => key(wire.source, wire.destination)).sort()).toEqual(
-    ownedConnections(structure, 'root')
-      .map(({ source, destination }) => key([source.path, source.port], [destination.path, destination.port]))
-      .sort(),
-  )
-
-  for (const wire of drawn.wires) {
-    const port = ([node, name]: [string, string]) =>
-      drawn.ports.find((candidate) => candidate.node === node && candidate.port === name)!
-    const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y)
-    expect(distance(wire.samples[0]!, port(wire.source)), `${wire.id} starts on its source port`).toBeLessThan(1)
-    expect(
-      distance(wire.samples.at(-1)!, port(wire.destination)),
-      `${wire.id} ends on its destination port`,
-    ).toBeLessThan(1)
-    for (const node of drawn.nodes) {
-      expect(
-        wire.samples.some((point) => within(point, node, 1.5)),
-        `${wire.id} crosses ${node.id}`,
-      ).toBe(false)
-    }
-  }
-
-  drawn.nodes.forEach((a, index) => {
-    for (const b of drawn.nodes.slice(index + 1)) {
-      const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y
-      expect(apart, `${a.id} overlaps ${b.id}`).toBe(true)
-    }
-  })
 }
 
 let problems: string[]
@@ -184,13 +28,13 @@ test.afterEach(() => {
 for (const name of TOPOLOGIES) {
   test(`${name}: the frame draws every block and wire on its ports and in the clear`, async ({ page }) => {
     const structure = await open(page, name)
-    expectRootDrawn(await settled(page, structure), structure)
+    expectDrawn(await settled(page, structure), structure)
   })
 
   test(`${name}: the launcher draws every block and wire on its ports and in the clear`, async ({ page }) => {
     const structure = loadFixture(name)
     await page.goto(workbenchUrl(name))
-    expectRootDrawn(await settled(page, structure), structure)
+    expectDrawn(await settled(page, structure), structure)
   })
 }
 
@@ -214,7 +58,7 @@ test('the DDC shows each channel range on the wire that carries it', async ({ pa
 
 test('inside dut the labels show where each whole source goes on bands', async ({ page }) => {
   const structure = await open(page, 'ddc', 'root/dut')
-  const drawn = await settled(page, structure, 'root/dut')
+  const drawn = await settled(page, structure, { scope: 'root/dut', expanded: [] })
   const carried = Object.fromEntries(drawn.wires.map((wire) => [wire.id, wire]))
   expect(drawn.labels.map(({ wire, text }) => [carried[wire]!.source[0], text])).toEqual([
     ['root/dut/ddc0', 'all → [0:2]'],
@@ -298,7 +142,7 @@ test('the view fits again when its frame is resized', async ({ page }) => {
     expect(narrow.viewport).toEqual({ width: 520, height: 360 })
     expect(narrow.nodes[0]!.width).toBeLessThan(wide.nodes[0]!.width)
   }).toPass()
-  expectRootDrawn(narrow, structure)
+  expectDrawn(narrow, structure)
 })
 
 test('the view is rebuilt in a new frame from a JSON copy and draws the same', async ({ page }) => {
@@ -309,7 +153,7 @@ test('the view is rebuilt in a new frame from a JSON copy and draws the same', a
   expect(await page.evaluate(() => window.harness.rebuild()), 'destroy leaves nothing in the old host').toBe(0)
   expect(page.frames().at(-1)).not.toBe(firstFrame)
   const after = await settled(page, structure)
-  expectRootDrawn(after, structure)
+  expectDrawn(after, structure)
   expect(after.nodes.map(({ id }) => id)).toEqual(before.nodes.map(({ id }) => id))
   after.nodes.forEach((node, index) => {
     for (const side of ['x', 'y', 'width', 'height'] as const)
@@ -321,7 +165,7 @@ test('the same view takes a new drawing and shows all of it', async ({ page }) =
   const structure = await open(page, 'ddc')
   await settled(page, structure)
   await page.evaluate((document) => window.harness.update(document, 'root/dut/ddc1'), structure)
-  const inside = await settled(page, structure, 'root/dut/ddc1')
+  const inside = await settled(page, structure, { scope: 'root/dut/ddc1', expanded: [] })
   expect(inside.nodes.map((node) => node.id).filter((id) => id.startsWith('root/'))).toEqual(
     block(structure, 'root/dut/ddc1').children,
   )
@@ -397,7 +241,7 @@ test('the reader can pan, zoom and fit, and cannot move, connect or delete anyth
 
   // Fit shows everything again, and resizing follows once more.
   await frame.getByRole('button', { name: /fit view/i }).click()
-  expectRootDrawn(await settled(page, structure), structure)
+  expectDrawn(await settled(page, structure), structure)
   await page.evaluate(() => window.harness.resize(520, 360))
   await expect(async () => {
     const fitted = await settled(page, structure)

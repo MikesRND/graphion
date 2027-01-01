@@ -162,10 +162,17 @@ uv run --locked just workbench-check
 `just check` covers the Python side, including the exporter and the server.
 `just workbench-check` covers the page. It needs the packages from
 `just workbench-sync` and an installed Google Chrome. It exports the examples
-and two test models to `workbench/web/tests/fixtures`, type-checks the
+and additional test models to `workbench/web/tests/fixtures`, type-checks the
 TypeScript, runs the headless tests under Node, builds the page and then
 drives Chrome. The extra models check an external input and a wire that
-spans two producers. They are only available to the tests.
+spans two producers. The tests also export unusual block names, banks of
+contributors and a reader of just the middle band.
+
+The Chrome checks include the [readability rules](CONTRACTS.md#readability)
+for the four example topologies and for the DDC expanded and entered. Each
+of those 23 scenes leaves a screenshot in
+`workbench/web/tests/browser/results/review`. Compare them after changing
+a size, a spacing or a style.
 
 ## Work on the page
 

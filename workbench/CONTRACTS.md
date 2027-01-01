@@ -458,6 +458,47 @@ current container size. On resize or return to a scope, a manual view
 that would show no part of any block or boundary port starts following
 Fit again. Reloading keeps the path and starts fitted.
 
+### Readability
+
+One set of sizing, placement and styling rules draws every model. No rule
+names a model, a block or a class.
+
+- **Every name has room.** The layout measures each name in the font that
+  draws it, in the document that shows it. A block is at least as wide as
+  its name with both controls, as its class name, and as its widest input
+  and output names side by side. A range label is as wide as its text.
+- **A block reads from the top.** The name is on the first line, between
+  the expand button and the enter link of a composite. The class name
+  is flush left on the next line, below the 24 px targets of both controls.
+  The port rows follow, inputs on the left and outputs on the right.
+- **An expanded composite keeps its heading.** Its name and class stay in a
+  band across the top. Its children and their wiring start below that band.
+  Each of its own port names sits just above the port, clear of the wires
+  that meet there on either side.
+- **A range label sits on its own wire.** The wire enters one end of the
+  label and leaves the other on a straight run. No other wire passes under
+  the label. It overlaps no block, name, control, port, junction or other
+  label.
+- **Blocks and wires stay apart.** Two blocks overlap only when one is an
+  expanded composite that frames the other. A wire runs inside the composite
+  that owns its connection and crosses no other block. No wire passes
+  through a name.
+
+The browser checks hold every scene below to these rules in the served page,
+in a window of 1360 by 768 pixels after Fit. They read the drawn extent of
+every name, control, label, port, junction and wire from the page and compare
+the range labels with the document's own ranges.
+
+| Scenes | Shown |
+| --- | --- |
+| Four | Each example topology as it opens |
+| Eight | The DDC root with `dut` expanded and every subset of its branches expanded |
+| Eight | `dut` entered with every subset of its branches expanded |
+| Three | Each DDC branch entered |
+
+Each scene leaves a screenshot in `workbench/web/tests/browser/results/review`,
+named for the scene.
+
 ### Inspection
 
 The inspector view is `mountInspector(host, { send, linkTo, revealHop })`.

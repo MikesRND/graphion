@@ -1,14 +1,14 @@
-"""Additional test models shared by the Python and browser-independent tracing checks."""
+"""Additional test models shared by the Python and Workbench checks."""
 
 import json
 from pathlib import Path
 
 import numpy as np
 
-from examples.blocks import MultiChannelDDC
-from examples.ddc.ddc_tb import ADC_RATE
+from examples.blocks import MultiChannelDDC, Spectrum
+from examples.ddc.ddc_tb import ADC_RATE, Stimulus
 from examples.ddc.ddc_tb import Testbench as DdcTestbench
-from graphion import Array, Block, Ctx, In
+from graphion import Array, Block, C, Ctx, In, Out, Param
 from workbench import structure_document
 
 
@@ -26,9 +26,63 @@ def extra_models():
     return {"standalone": standalone, "crossing": crossing}
 
 
+class Producer(Block):
+    y: Array = Out(1, 64)
+
+
+class Reader(Block):
+    x: Array = In(1, 64)
+
+
+class Bank(Block):
+    count: int = Param()
+    mixed: bool = Param(default=False)
+    bands: Array = Out(C, 64)
+
+    def build(self):
+        writers = [self.child(f"source{i}", Producer()) for i in range(self.count)]
+        self.assemble_output("bands", [(writer, "y", slice(i, i + 1)) for i, writer in enumerate(writers)])
+        if self.mixed:
+            self.connect(writers[0], "y", self.child("reader", Reader()), "x")
+
+
+class MiddleBand(Block):
+    """Only the second band has a reader, so a straight line can suggest the wrong source."""
+
+    def build(self):
+        self.stim = self.child("stim", Stimulus())
+        self.dut = self.child("dut", MultiChannelDDC())
+        self.scope1 = self.child("scope1", Spectrum())
+        self.connect(self.stim, "y", self.dut, "x")
+        self.connect(self.dut, "bands", self.scope1, "x", channels=slice(C, 2 * C))
+
+    def setup(self, ctx: Ctx):
+        self.stim.setup(ctx)
+        self.dut.setup(ctx)
+        self.scope1.setup(self.dut.output_ctx)
+
+
+def review_models():
+    for count in (1, 5, 8):
+        model = Block()
+        model.child("bank", Bank(count=count, mixed=count == 8))
+        model.setup(Ctx(rate=1024, n=64, channels=count))
+        yield f"bank-{count}", model
+
+    names = Block()
+    for name in ("line\nbreak\t A  B", r"line\nbreak\t A  B", "A B", "A  B"):
+        names.child(name, Bank(count=1))
+    names.setup(Ctx(rate=1024, n=64, channels=1))
+    yield "names", names
+
+    monitor = MiddleBand()
+    monitor.setup(Ctx(rate=ADC_RATE, n=4096, channels=2))
+    yield "middle-band", monitor
+
+
 if __name__ == "__main__":
     directory = Path("workbench/web/tests/fixtures")
     directory.mkdir(parents=True, exist_ok=True)
-    for name, model in extra_models().items():
+    for name, model in [*extra_models().items(), *review_models()]:
         document = json.dumps(structure_document(model), allow_nan=False, indent=2)
         (directory / f"{name}.json").write_text(document + "\n", encoding="utf-8")
