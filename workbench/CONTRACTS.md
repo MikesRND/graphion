@@ -2,12 +2,18 @@
 
 ## Structure document
 
-**Provisional.** `workbench.structure_document(root)` returns a detached,
+`workbench.structure_document(root)` returns a detached,
 JSON-compatible snapshot of the selected subtree. It raises `SetupError`
 unless the tree has completed setup. It reads the recorded structure without
 running a block or reading signal buffers or State contents.
 
-The document has three keys. Both derived sections have an `origin` string
+The document has four keys. `workbench_version` is the integer `1`.
+It versions the snapshot independently of the Graphion description.
+Changing the meaning of `sources` or `rates` requires a new Workbench
+version even when the Graphion schema stays the same. Readers may ignore
+extra fields. The three data sections follow.
+
+Both derived sections have an `origin` string
 and a `ports` mapping indexed first by [block path](../docs/reference/introspection.md#root-record)
 and then by port name. A block with no entries in a section has no key there.
 
@@ -63,7 +69,7 @@ that identifies the block path and port and includes the original reason.
 
 ## Launch
 
-**Provisional.** `workbench.show(root)` takes one
+`workbench.show(root)` takes one
 [structure document](#structure-document) from a configured model, serves it
 with the built page and blocks until interrupted. `python -m workbench NAME`
 does the same for a configured example. Both raise or report an error before
@@ -95,8 +101,10 @@ path instead. The server skips symbolic links elsewhere in the build.
 - **The page loads only its own files.** Responses carry a content security
   policy that allows scripts, styles and requests from the same origin only.
 
-The page refuses a document whose `description.schema_version` is not `3` and
-shows the reason instead of a diagram. It also refuses a block record
+The page requires both `workbench_version: 1` and
+`description.schema_version: 3`. If either version is missing or
+unsupported, it explains the problem in place of the diagram. Regenerate
+unversioned exports. The page also refuses a block record
 without a path, a definition, `parameters`, children or declarations with a
 name, a kind and a value type. A block's context must be null or carry
 the rate, its exact form or null, `n`, `channels`, `dtype` and `xp`. An unresolved
@@ -128,7 +136,6 @@ boundary ports have neither control. A composite whose path is not
 well-formed Unicode has no link but can still expand. The boxed plus or
 minus and the chevron have separate 24-unit targets on either side of
 the name. The expanded heading has a separator below the class name.
-The appearance and placement of both controls may change.
 
 A click, a tap or Enter activates either control. Space also activates
 the button. No action needs hover, a double click, a secondary button or
@@ -154,7 +161,7 @@ show a drawing or report an error, even when served from the cache.
 
 ## Workspace and inspection
 
-**Provisional.** The workspace is what the reader has chosen to look at.
+The workspace is what the reader has chosen to look at.
 It holds the scope, selection and expanded block paths for one snapshot.
 
 ```ts
@@ -348,7 +355,7 @@ diagram resizes with it, and a fitted diagram fits the room that is left.
 
 ## View host
 
-**Provisional.** A view is built from a host and draws plain data.
+A view is built from a host and draws plain data.
 
 ```ts
 interface ViewHost {

@@ -1,7 +1,8 @@
 // The structure document as `workbench.structure_document` writes it: Graphion's
 // description schema 3, each port's terminal sources and each stream port's rate.
 
-/** The only description schema this Workbench reads. */
+/** The snapshot and the embedded Graphion description can change independently. */
+export const WORKBENCH_VERSION = 1
 export const SCHEMA_VERSION = 3
 
 export type Dimension =
@@ -118,6 +119,7 @@ export interface Derived<Fact> {
 }
 
 export interface StructureDocument {
+  workbench_version: typeof WORKBENCH_VERSION
   description: Description
   sources: Derived<SourceRecord[]>
   rates: Derived<RateRecord>
@@ -170,12 +172,20 @@ function validContext(context: unknown): boolean {
 /**
  * Accept parsed JSON as a structure document, or say why it is refused.
  *
- * The schema version is checked first. A newer description may reuse these keys
- * with another meaning, so it is never read as version 3.
+ * Check both versions before interpreting any records. Even with an unchanged
+ * description, a newer exporter could represent stream rates differently.
  */
 export function readStructure(value: unknown): StructureDocument {
   if (!isRecord(value) || !isRecord(value.description)) {
     throw new StructureError('This is not a Workbench structure document: it has no description.')
+  }
+  if (value.workbench_version !== WORKBENCH_VERSION) {
+    const version =
+      value.workbench_version === undefined ? 'no version' : `version ${JSON.stringify(value.workbench_version)}`
+    throw new StructureError(
+      `This Workbench reads structure version ${WORKBENCH_VERSION}, and this document has ${version}. ` +
+        'Rebuild the page and export the model from the same checkout.',
+    )
   }
   const { description, sources, rates } = value
   if (description.schema_version !== SCHEMA_VERSION) {

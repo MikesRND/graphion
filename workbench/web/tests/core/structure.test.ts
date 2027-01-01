@@ -5,7 +5,13 @@ import { FIXTURES, loadFixture } from '../fixtures'
 describe('readStructure', () => {
   test.each(FIXTURES)('accepts the exported %s document unchanged', (name) => {
     const raw = loadFixture(name)
+    expect(readStructure(raw).workbench_version).toBe(1)
     expect(readStructure(raw)).toBe(raw)
+  })
+
+  test.each([0, 2, '1', null, undefined])('refuses Workbench version %j even with description schema 3', (version) => {
+    const raw = { ...loadFixture('time-domain'), workbench_version: version }
+    expect(() => readStructure(raw)).toThrow(/reads structure version 1/)
   })
 
   test('the DDC declares bands as 3 * C by N / 16', () => {
