@@ -128,6 +128,7 @@ boundary ports have neither control. A composite whose path is not
 well-formed Unicode has no link but can still expand. The boxed plus or
 minus and the chevron have separate 24-unit targets on either side of
 the name. The expanded heading has a separator below the class name.
+The appearance and placement of both controls may change.
 
 A click, a tap or Enter activates either control. Space also activates
 the button. No action needs hover, a double click, a secondary button or
@@ -468,8 +469,8 @@ names a model, a block or a class.
   draws it, in the document that shows it. A block is at least as wide as
   its name with both controls, as its class name, and as its widest input
   and output names side by side. A range label is as wide as its text.
-- **Registration names stay distinct.** The diagram measures and displays
-  the same single line. Spaces are preserved. Backslashes display as
+- **Registration names appear on one line.** The diagram measures and displays
+  the same text. Spaces are preserved. Backslashes display as
   `\\`, line breaks and tabs as `\n`, `\r` and `\t`, and other control characters
   and Unicode line and paragraph separators as `\uXXXX`. Breadcrumbs, the
   page title and the inspector use the same spelling. Paths in the model,
