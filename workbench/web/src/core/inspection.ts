@@ -1,7 +1,7 @@
 // The structural facts of one selected item, read from the document and written out
 // as plain rows. An inspector draws them as they are and decides nothing itself.
 import { dtypeText, integerText, rangeText, rateText, rowsText, shapeText, typeText, valueText } from './notation'
-import { blockName, wireConnection, wireId } from './scene'
+import { blockName, displayName, wireConnection, wireId } from './scene'
 import type { BlockRecord, Declaration, Endpoint, StructureDocument, Unresolved } from './structure'
 import type { TraceChain } from './trace'
 import type { Selection } from './workspace'
@@ -35,7 +35,7 @@ export interface Inspection {
   groups: FactGroup[]
 }
 
-const portOf = ({ path, port }: Endpoint) => `${path}.${port}`
+const portOf = ({ path, port }: Endpoint) => `${displayName(path)}.${port}`
 
 // A port or a Param may be called `constructor` or `toString`. Only a record's own
 // entries are the document's, never what every object inherits.
@@ -89,7 +89,7 @@ function blockFacts(structure: StructureDocument, block: BlockRecord): Inspectio
     {
       title: 'Block',
       facts: [
-        { label: 'Path', value: path },
+        { label: 'Path', value: displayName(path) },
         { label: 'Definition', value: `${block.definition.module}.${block.definition.qualname}` },
       ],
     },
@@ -155,7 +155,7 @@ function portFacts(structure: StructureDocument, block: BlockRecord, port: Decla
   const rate = own(own(structure.rates.ports, path), port.name)
   const role = own(block.storage, port.name)
   const facts: (Fact | null | undefined | false)[] = [
-    { label: 'Block', value: path, select: { kind: 'block', path } },
+    { label: 'Block', value: displayName(path), select: { kind: 'block', path } },
     { label: 'Direction', value: port.kind === 'In' ? 'Input' : 'Output' },
     port.dtype && { label: 'Dtype', value: dtypeText(port.dtype) },
     port.shape && { label: 'Shape', value: shapeText(port.shape) },
@@ -208,7 +208,7 @@ function wireFacts(structure: StructureDocument, id: string, connection: number)
       {
         title: 'Connection',
         facts: [
-          { label: 'Owner', value: owner, select: { kind: 'block', path: owner } },
+          { label: 'Owner', value: displayName(owner), select: { kind: 'block', path: owner } },
           ...end('Source', source),
           ...end('Destination', destination),
         ],

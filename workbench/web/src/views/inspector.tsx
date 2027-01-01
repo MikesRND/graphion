@@ -4,6 +4,7 @@ import { Fragment, useLayoutEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import './inspector.css'
 import type { Fact, Inspection } from '../core/inspection'
+import { displayName } from '../core/scene'
 import type { TraceChain, TracePort } from '../core/trace'
 import { sameItem, type Intent, type Selection } from '../core/workspace'
 import { scopeClick, singleClick } from './activation'
@@ -30,8 +31,8 @@ function breakable(text: string) {
 // The tooltip names the destination. The button's accessible name also
 // includes the visible label so ports with the same shape remain distinct.
 function action(item: Selection): string {
-  if (item.kind === 'block') return `Inspect ${item.path}`
-  return item.kind === 'port' ? `Inspect port ${item.path}.${item.port}` : 'Inspect this connection'
+  if (item.kind === 'block') return `Inspect ${displayName(item.path)}`
+  return item.kind === 'port' ? `Inspect port ${displayName(item.path)}.${item.port}` : 'Inspect this connection'
 }
 
 function FactRow({ fact, send }: { fact: Fact; send: InspectorOptions['send'] }) {
@@ -63,7 +64,7 @@ function TracePoint({ point, terminal }: { point: TracePort; terminal: string | 
   const { path, port, rows } = point
   return (
     <>
-      <span>{breakable(path + '.' + port)}{terminal && <small>{terminal}</small>}</span>
+      <span>{breakable(displayName(path) + '.' + port)}{terminal && <small>{terminal}</small>}</span>
       <span className="wb-trace-rows">{rows ? `[${rows[0]}:${rows[1]}]` : 'all'}</span>
     </>
   )

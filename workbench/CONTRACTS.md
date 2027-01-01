@@ -125,8 +125,10 @@ A double outline marks a composite. The button before the name expands
 or collapses it in place. The link after the name enters its scope. The
 name itself [selects the block](#workspace-and-inspection). Leaves and
 boundary ports have neither control. A composite whose path is not
-well-formed Unicode has no link but can still expand. The appearance and
-placement of both controls may change.
+well-formed Unicode has no link but can still expand. The boxed plus or
+minus and the chevron have separate 24-unit targets on either side of
+the name. The expanded heading has a separator below the class name.
+The appearance and placement of both controls may change.
 
 A click, a tap or Enter activates either control. Space also activates
 the button. No action needs hover, a double click, a secondary button or
@@ -449,7 +451,7 @@ fit and select, and offers no way to move a block or to add, change or
 remove a wire.
 Fit shows the full drawing, including routes and labels, clear of the
 controls. It can shrink below 10% when necessary and never enlarges the
-drawing beyond 100%. Each scope starts fitted. Resizing keeps it fitted
+drawing beyond 125%. Each scope starts fitted. Resizing keeps it fitted
 until the reader pans, zooms, expands or collapses a block. Fit resumes
 that behaviour for this scope.
 With navigation enabled the view remembers each scope's manual pan and zoom
@@ -467,6 +469,12 @@ names a model, a block or a class.
   draws it, in the document that shows it. A block is at least as wide as
   its name with both controls, as its class name, and as its widest input
   and output names side by side. A range label is as wide as its text.
+- **Registration names appear on one line.** The diagram measures and displays
+  the same text. Spaces are preserved. Backslashes display as
+  `\\`, line breaks and tabs as `\n`, `\r` and `\t`, and other control characters
+  and Unicode line and paragraph separators as `\uXXXX`. Breadcrumbs, the
+  page title and the inspector use the same spelling. Paths in the model,
+  navigation and selections keep their original values.
 - **A block reads from the top.** The name is on the first line, between
   the expand button and the enter link of a composite. The class name
   is flush left on the next line, below the 24 px targets of both controls.
