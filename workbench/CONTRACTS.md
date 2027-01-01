@@ -2,7 +2,7 @@
 
 ## Structure document
 
-**Provisional.** `workbench.structure_document(root)` returns a detached,
+`workbench.structure_document(root)` returns a detached,
 JSON-compatible snapshot of the selected subtree. It raises `SetupError`
 unless the tree has completed setup. It reads the recorded structure without
 running a block or reading signal buffers or State contents.
@@ -69,7 +69,7 @@ that identifies the block path and port and includes the original reason.
 
 ## Launch
 
-**Provisional.** `workbench.show(root)` takes one
+`workbench.show(root)` takes one
 [structure document](#structure-document) from a configured model, serves it
 with the built page and blocks until interrupted. `python -m workbench NAME`
 does the same for a configured example. Both raise or report an error before
@@ -136,7 +136,6 @@ boundary ports have neither control. A composite whose path is not
 well-formed Unicode has no link but can still expand. The boxed plus or
 minus and the chevron have separate 24-unit targets on either side of
 the name. The expanded heading has a separator below the class name.
-The appearance and placement of both controls may change.
 
 A click, a tap or Enter activates either control. Space also activates
 the button. No action needs hover, a double click, a secondary button or
@@ -162,7 +161,7 @@ show a drawing or report an error, even when served from the cache.
 
 ## Workspace and inspection
 
-**Provisional.** The workspace is what the reader has chosen to look at.
+The workspace is what the reader has chosen to look at.
 It holds the scope, selection and expanded block paths for one snapshot.
 
 ```ts
@@ -356,7 +355,7 @@ diagram resizes with it, and a fitted diagram fits the room that is left.
 
 ## View host
 
-**Provisional.** A view is built from a host and draws plain data.
+A view is built from a host and draws plain data.
 
 ```ts
 interface ViewHost {
