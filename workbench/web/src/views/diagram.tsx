@@ -31,6 +31,7 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import './diagram.css'
+import { displayName } from '../core/scene'
 import type { TraceChain } from '../core/trace'
 import { sameItem, type Intent, type Selection } from '../core/workspace'
 import type { Drawing, DrawnNode, DrawnWire, GraphPort } from '../layout/drawing'
@@ -77,7 +78,7 @@ function traceMarks(chains: TraceChain[]): Set<string> {
 type DiagramNode = Node<{ node: DrawnNode; name: string; href: string | null }, 'node'>
 type DiagramWire = Edge<{ wire: DrawnWire }, 'wire'>
 
-// Reserve 48 px for the 26 px controls and their 15 px inset on the left, and
+// Reserve 48 px for the 32 px controls and their 15 px inset on the left, and
 // 20 px for the attribution below.
 function frame(container: Element) {
   const width = Math.max(1, container.clientWidth)
@@ -86,7 +87,7 @@ function frame(container: Element) {
 }
 
 // ELK includes the outer routes, labels and margin. React Flow's fitView only
-// measures nodes. Fit never enlarges text.
+// measures nodes. Small diagrams can grow up to 125%.
 function fitDrawing(drawing: Drawing, container: HTMLElement) {
   const { width, height, left, bottom } = frame(container)
   return getViewportForBounds(
@@ -94,7 +95,7 @@ function fitDrawing(drawing: Drawing, container: HTMLElement) {
     width,
     height,
     0,
-    1,
+    1.25,
     { left, bottom },
   )
 }
@@ -165,7 +166,7 @@ function NodeBox({ data: { node, name, href } }: NodeProps<DiagramNode>) {
           type="button"
           className="wb-body"
           // A port is named with its block, as several blocks have a port called `x`.
-          aria-label={item.kind === 'block' ? `Inspect ${name}` : `Inspect port ${item.path}.${item.port}`}
+          aria-label={item.kind === 'block' ? `Inspect ${name}` : `Inspect port ${displayName(item.path)}.${item.port}`}
           // A selected item is the current one of its diagram. It is no toggle: pressing it again keeps it.
           aria-current={selected}
           aria-description={contains ? 'Contains the selection' : upstream && !selected ? 'On the upstream trace' : undefined}
@@ -238,7 +239,7 @@ function PortName({ path, port }: { path: string; port: GraphPort }) {
       tabIndex={-1}
       className={className}
       style={{ top: port.y }}
-      aria-label={`Inspect port ${path}.${port.name}`}
+      aria-label={`Inspect port ${displayName(path)}.${port.name}`}
       aria-current={selected}
       aria-description={upstream && !selected ? 'On the upstream trace' : undefined}
       onClick={singleClick(() => send({ type: 'select', item }))}
@@ -426,7 +427,7 @@ function Diagram({ host, drawing, anchor, navigation, selection, ancestor, chain
       height: node.height,
       data: {
         node,
-        name: counts.get(node.title) === 1 ? node.title : node.id,
+        name: counts.get(node.title) === 1 ? node.title : displayName(node.id),
         href: (node.composite && navigation?.linkTo(node.id)) || null,
       },
     }))
@@ -487,7 +488,7 @@ function Diagram({ host, drawing, anchor, navigation, selection, ancestor, chain
           selectionKeyCode={null}
           multiSelectionKeyCode={null}
           zoomOnDoubleClick={false}
-          aria-label={`Diagram of ${drawing.scope}`}
+          aria-label={`Diagram of ${displayName(drawing.scope)}`}
         >
           <Controls
             showInteractive={false}

@@ -9,28 +9,24 @@ const FAMILY = 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", 
 
 /** CSS font shorthands, shared by measurement and drawing. */
 export const FONTS = {
-  title: `600 13px ${FAMILY}`,
-  subtitle: `400 11px ${FAMILY}`,
-  port: `400 12px ${FAMILY}`,
-  label: `500 11px ${FAMILY}`,
+  title: `600 14px ${FAMILY}`,
+  subtitle: `400 12px ${FAMILY}`,
+  port: `500 13px ${FAMILY}`,
+  label: `600 12px ${FAMILY}`,
 } as const
 
 export const BLOCK = {
-  minWidth: 112,
+  minWidth: 88,
   /** Space between the box edge and its text. */
   padding: 12,
   /** Two 24 px controls flank the title, each with a 4 px gap. */
   control: 28,
-  /**
-   * Everything above the port rows: 5 units clear, the 24 unit title line with its
-   * controls, the 14 unit class line and 6 units clear. The class line starts below
-   * the controls, so neither covers any of it.
-   */
-  header: 49,
+  /** The title and subtitle lines above the port rows. */
+  header: 54,
   /** The expanded header is inset from the outline. */
   inset: 2,
   /** One row per input and output, paired left and right. */
-  row: 22,
+  row: 24,
   /** Clear space between an input name and the output name on the same row. */
   gutter: 20,
   footer: 8,
@@ -38,7 +34,7 @@ export const BLOCK = {
 
 export const BOUNDARY = { height: 28, padding: 14 } as const
 
-export const LABEL = { height: 16, padding: 4 } as const
+export const LABEL = { height: 20, padding: 6 } as const
 
 /** The width of one line of text in a CSS font, in CSS pixels. */
 export type TextMeasure = (text: string, font: string) => number

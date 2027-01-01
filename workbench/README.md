@@ -72,8 +72,8 @@ automatically with signal flow from left to right.
   the inspector to reveal the connection without changing the selection.
 - Drag anywhere in the diagram to pan and scroll to zoom. The page
   remembers each scope's pan and zoom while you explore. The lower left
-  Fit button makes the current scope follow the window size again. The
-  diagram is read-only.
+  Fit button makes the current scope follow the window size again.
+  Fit can enlarge a small diagram up to 125%. The diagram is read-only.
 
 In the DDC example, expand `dut` and then `ddc1` to see the middle branch
 alongside the other two. Collapse and expand `dut` again. The page remembers

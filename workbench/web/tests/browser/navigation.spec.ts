@@ -343,10 +343,15 @@ test('a remembered view that would show an empty canvas gives way to a fitted on
   for (const node of await page.locator('[data-node]').all()) await expect(node).toBeInViewport({ ratio: WHOLE })
 })
 
+async function zoomToMaximum(page: Page) {
+  const zoom = page.getByRole('button', { name: /zoom in/i })
+  while (await zoom.isEnabled()) await zoom.click()
+}
+
 test('Tab brings a composite that was panned out of sight into view before Enter opens it', async ({ page }) => {
   await page.goto(url + '#root/dut')
   await expectScope(page, 'root/dut')
-  for (let step = 0; step < 4; step++) await page.getByRole('button', { name: /zoom in/i }).click()
+  await zoomToMaximum(page)
   for (let drag = 0; drag < 2; drag++) {
     await page.mouse.move(640, 700)
     await page.mouse.down()
@@ -402,7 +407,7 @@ test('Tab brings a composite that was panned out of sight into view before Enter
 test('Tab shows the entire block when the available width barely fits it', async ({ page }) => {
   await page.goto(url + '#root/dut')
   await expectScope(page, 'root/dut')
-  for (let step = 0; step < 4; step++) await page.getByRole('button', { name: /zoom in/i }).click()
+  await zoomToMaximum(page)
   const block = page.locator('[data-node="root/dut/ddc0"]')
   // Leave three pixels beyond the zoomed block and the strip reserved for the controls.
   const width = Math.ceil((await block.boundingBox())!.width) + 48 + 3
@@ -616,7 +621,7 @@ test('Tab reveals the chevron even when the composite cannot fit', async ({ page
   await page.setViewportSize({ width: 800, height: 670 })
   await page.goto(url)
   await expectScope(page, 'root', wide)
-  for (let step = 0; step < 4; step++) await page.getByRole('button', { name: /zoom in/i }).click()
+  await zoomToMaximum(page)
   await hierarchy(page).getByRole('button').focus()
   await page.keyboard.press('Tab')
   await expect(body(page, name)).toBeFocused()

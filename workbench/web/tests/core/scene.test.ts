@@ -121,6 +121,13 @@ test('blockName undoes the path escaping of a registration name', () => {
   expect(blockName('root/x~01')).toBe('x~1')
 })
 
+test('single-line names preserve spaces and distinguish literal escapes from controls', () => {
+  expect(blockName('root/ A  B ')).toBe(' A  B ')
+  expect(blockName('root/a\nb\r\t')).toBe('a\\nb\\r\\t')
+  expect(blockName('root/a\\nb')).toBe('a\\\\nb')
+  expect(blockName('root/\0\x1f\x7f\x85\u2028\u2029')).toBe('\\u0000\\u001f\\u007f\\u0085\\u2028\\u2029')
+})
+
 describe('wire ids', () => {
   test.each(FIXTURES)('%s: every connection has an id that leads back to it', (name) => {
     const document = read(name)

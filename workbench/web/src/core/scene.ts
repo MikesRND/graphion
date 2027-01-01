@@ -7,7 +7,7 @@ export const ROOT = 'root'
 
 export interface SceneBlock {
   path: string
-  /** The child's registration name, or the path "root" for a standalone leaf. */
+  /** The display name of the child, or the path "root" for a standalone leaf. */
   name: string
   /** The qualified name of the block's class. */
   definition: string
@@ -49,10 +49,23 @@ export function wireConnection(document: StructureDocument, id: unknown): number
   return connection < document.description.connections.length ? connection : null
 }
 
+/** Render names on one line. Escape backslashes too, so a literal \n stays distinct from a newline. */
+export function displayName(name: string): string {
+  return name.replace(/[\\\p{Cc}\u2028\u2029]/gu, (char) => {
+    switch (char) {
+      case '\\': return '\\\\'
+      case '\n': return '\\n'
+      case '\r': return '\\r'
+      case '\t': return '\\t'
+      default: return '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0')
+    }
+  })
+}
+
 /** Undo the escaping of `/` and `~` in the last component of a block path. */
 export function blockName(path: string): string {
   const component = path.slice(path.lastIndexOf('/') + 1)
-  return component.replaceAll('~1', '/').replaceAll('~0', '~')
+  return displayName(component.replaceAll('~1', '/').replaceAll('~0', '~'))
 }
 
 /**
